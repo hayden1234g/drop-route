@@ -12,3 +12,15 @@ Phone-friendly route planner for batched delivery orders. Live at https://hayden
 Drive times come from free OSRM (typical speeds, no traffic) unless you paste a Mapbox public token (`pk.…`) in Settings, which gives live traffic for up to 9 stops.
 
 Single static `index.html`, with no backend. Local preview: launch.json entry `drop-route` (port 4816).
+
+## Backend (optional, work in progress)
+
+`server/` is a small Node server (Node 22.13+, no dependencies) that stores batches and orders in SQLite and reports earnings. The page doesn't use it yet.
+
+```
+cd server && DR_TOKEN=<long random secret> npm start     # :8787, db at server/drop-route.db
+```
+
+- `POST /sync` `{since, batches, orders}`: upserts (newer `updated` wins, deletes are `deleted: true`), returns everything changed since `since`.
+- `GET /stats?from=YYYY-MM-DD&to=…`: pay, tips, miles, hours, $/hour, $/mile per batch and in total.
+- `GET /orders?from&to`, `GET /health`. All but `/health` need `Authorization: Bearer <DR_TOKEN>`.
