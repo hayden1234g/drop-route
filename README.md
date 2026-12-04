@@ -13,17 +13,20 @@ Drive times come from free OSRM (typical speeds, no traffic) unless you paste a 
 
 Single static `index.html`, with no backend. Local preview: launch.json entry `drop-route` (port 4816).
 
-## Backend (optional, work in progress)
+## Backend: home server + Google Sheet mirror
 
-`server/` is a small Node server (Node 22.13+, no dependencies) that stores batches, orders (items, missing items, house/apartment and floor, whether the customer replied) and bonus promos in SQLite and reports earnings. The page doesn't use it yet.
+`server/` is a small Node server (Node 22.13+, no dependencies, SQLite) that runs on the owner's home server as the source of truth: orders (items, missing items, house/apartment and floor, whether the customer replied, tip when accepted), trips (home → store → drop-offs → home, measured with OpenStreetMap/OSRM, gas = miles ÷ mpg × $/gal) and bonus promos (store-limited, additive tiers). The page syncs to it when connected (Tips tab → Home server), keeping its own copy so nothing is lost offline.
+
+After every change the server pushes a full copy to a Google Sheet through an Apps Script web app (one-way). The script (`GET /sheet/script`, or "Copy sheet script" in the app) owns the Tips, Trips, Promos and Settings tabs and rewrites them each push; it builds a Summary tab of formulas once and never touches other tabs. Trips' miles/gas/net/$ per hour/$ per mile are formulas.
 
 ```
 cd server && DR_TOKEN=<long random secret> npm start     # :8787, db at server/drop-route.db
+PI=user@host bash server/deploy.sh                       # Docker on the Pi, :4820
 ```
 
-- `POST /sync` `{since, batches, orders}`: upserts (newer `updated` wins, deletes are `deleted: true`), returns everything changed since `since`.
-- `POST /settings` `{home, mpg, gas_price}`: home address and car numbers used for trip miles and gas.
-- `POST /measure` `{id, store_address}`: measures home → store → each order (in delivery order) → home with OpenStreetMap/OSRM, saves miles per leg and the gas cost (miles ÷ mpg × $/gal).
-- `GET /stats?from=YYYY-MM-DD&to=…`: pay, tips (and how many are still pending), promo bonuses, miles, gas, net, $/hour, $/mile per batch and in total.
-- `GET /promos`: bonus progress, e.g. "1 more order for $30". Tiers are additive.
-- `GET /orders?from&to`, `GET /health`. All but `/health` need `Authorization: Bearer <DR_TOKEN>`.
+- `POST /sync` `{since, orders, batches, promos, measure}`: upserts (newer `updated` wins, deletes are `deleted: true`, fields left out keep their stored value), measures listed trips in the background, returns everything changed since `since`.
+- `GET|POST /settings` `{home, home_lat, home_lon, mpg, gas_price, gas_price_date, sheet_url}`.
+- `POST /measure` `{id}`: measure a trip now. `GET /stats?from&to`, `GET /promos`, `GET /orders`.
+- `GET /sheet/script`, `GET /sheet/status`, `POST /sheet/push`. All but `/health` need `Authorization: Bearer <DR_TOKEN>`.
+
+Real data (customers, home address) never goes in this public repo; `private/` is gitignored.

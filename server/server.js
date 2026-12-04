@@ -2,8 +2,10 @@
 // miles, and reports earnings after gas.
 // No dependencies: node:http + node:sqlite. Run:  DR_TOKEN=some-long-secret node server.js
 import { createServer } from 'node:http';
+import { randomBytes } from 'node:crypto';
 import { openDb, clean, upsert, parseRow, getSettings, putSettings, BATCH_COLS, ORDER_COLS, PROMO_COLS } from './db.js';
 import { measureRoute } from './route.js';
+import { makeMirror, snapshot, scriptText } from './sheets.js';
 
 const PORT = +process.env.PORT || 8787;
 const TOKEN = process.env.DR_TOKEN;
@@ -11,6 +13,10 @@ const ORIGIN = process.env.DR_ORIGIN || 'https://hayden1234g.github.io';
 if (!TOKEN) { console.error('Set DR_TOKEN to a long random secret (the phone sends it as a Bearer token).'); process.exit(1); }
 
 const db = openDb(process.env.DR_DB || new URL('./drop-route.db', import.meta.url).pathname);
+// The Sheet's key: lets the Pi write to the owner's sheet. Made once and kept in the database.
+const kv = db.prepare('SELECT value FROM settings WHERE key = ?');
+let SHEET_KEY = kv.get('sheet_key')?.value && JSON.parse(kv.get('sheet_key').value);
+if (!SHEET_KEY) { SHEET_KEY = randomBytes(18).toString('hex'); db.prepare('INSERT INTO settings (key, value) VALUES (?, ?)').run('sheet_key', JSON.stringify(SHEET_KEY)); }
 const TABLES = { batches: BATCH_COLS, orders: ORDER_COLS, promos: PROMO_COLS };
 
 // ---- money ------------------------------------------------------------------
@@ -61,16 +67,53 @@ function stats(from = '0000-00-00', to = '9999-99-99') {
   const promos = db.prepare(`SELECT * FROM promos WHERE deleted = 0 AND start_date BETWEEN ? AND ?`).all(from, to).map(promoProgress);
   const bonus = promos.reduce((a, p) => a + p.earned, 0);
   const gross = t.pay + t.tips + bonus, net = gross - t.gas;
-  return { from, to, settings: s, totals: { ...t, bonus, gross, net,
+  return { from, to, settings: publicSettings(), totals: { ...t, bonus, gross, net,
       per_hour: t.hours ? net / t.hours : null, per_mile: t.miles ? gross / t.miles : null, per_order: t.orders ? gross / t.orders : null },
     batches: rows, promos };
 }
 
+// ---- Google Sheet mirror (one-way: Pi -> Sheet) --------------------------------
+const publicSettings = () => { const s = getSettings(db); delete s.sheet_key; return s; };
+const mirror = makeMirror({ getUrl: () => getSettings(db).sheet_url, key: SHEET_KEY, build: () => snapshot(db, getSettings(db), promoProgress) });
+
+// ---- trip miles -----------------------------------------------------------------
+// home -> store -> each order in delivery order -> home, measured with OpenStreetMap/OSRM.
+async function measureBatch(id, route) {
+  const s = getSettings(db);
+  const b = db.prepare('SELECT * FROM batches WHERE id = ?').get(id);
+  if (!b) throw new Error(`no batch ${id}`);
+  let stops = route;
+  if (!stops) {
+    if (!s.home) throw new Error('set your home address first: POST /settings {"home": "..."}');
+    const home = { label: 'Home', address: s.home, lat: s.home_lat ?? null, lon: s.home_lon ?? null };
+    const orders = db.prepare('SELECT customer, address, lat, lon FROM orders WHERE batch_id = ? AND deleted = 0 ORDER BY delivered_at, rowid').all(id);
+    if (!orders.length) throw new Error(`batch ${id} has no orders yet`);
+    stops = [home, { label: b.store || 'Store', address: b.store_address || b.store, lat: b.store_lat, lon: b.store_lon },
+      ...orders.map((o, i) => ({ label: `Order ${i + 1}`, address: o.address, lat: o.lat, lon: o.lon })), home];
+  }
+  const m = await measureRoute(stops);
+  // Customer names and addresses stay out of the saved route labels; coordinates stay so it can be re-measured.
+  db.prepare(`UPDATE batches SET route = ?, legs = ?, miles = ?, miles_source = 'route', mpg = COALESCE(mpg, ?), gas_price = COALESCE(gas_price, ?), updated = ? WHERE id = ?`)
+    .run(JSON.stringify(m.route.map(r => ({ label: r.label, lat: r.lat, lon: r.lon }))), JSON.stringify(m.legs), m.miles, s.mpg ?? null, s.gas_price ?? null, Date.now(), id);
+  mirror.poke();
+  const nb = db.prepare('SELECT * FROM batches WHERE id = ?').get(id);
+  return { ok: true, miles: m.miles, legs: m.legs, gas: gasCost(nb, s) };
+}
+const measureQueue = new Set();
+function measureLater(id) {
+  if (measureQueue.has(id)) return;
+  measureQueue.add(id);
+  setTimeout(() => measureBatch(id).catch(e => console.error(`measure ${id}:`, e.message)).finally(() => measureQueue.delete(id)), 1000);
+}
+
 // ---- http -------------------------------------------------------------------
-const send = (res, code, body) => {
-  res.writeHead(code, { 'content-type': 'application/json', 'access-control-allow-origin': ORIGIN,
+// The live page, plus local previews of it (everything still needs the token).
+const allowOrigin = o => (o === ORIGIN || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(o || '') ? o : ORIGIN);
+const send = (res, code, body, origin) => {
+  const text = typeof body === 'string';
+  res.writeHead(code, { 'content-type': text ? 'text/plain; charset=utf-8' : 'application/json', 'access-control-allow-origin': allowOrigin(origin), vary: 'origin',
     'access-control-allow-headers': 'authorization, content-type', 'access-control-allow-methods': 'GET, POST, OPTIONS' });
-  res.end(JSON.stringify(body));
+  res.end(text ? body : JSON.stringify(body));
 };
 const readJson = req => new Promise((ok, bad) => {
   let s = ''; req.on('data', c => { s += c; if (s.length > 5e6) req.destroy(); });
@@ -89,38 +132,34 @@ const routes = {
     let written = 0;
     db.exec('BEGIN');
     try {
-      for (const [table, cols] of Object.entries(TABLES)) for (const r of body[table] || []) written += upsert(db, table, cols, clean(r, cols));
+      for (const [table, cols] of Object.entries(TABLES)) for (const r of body[table] || []) {
+        // Keep columns the phone didn't send (e.g. a trip's measured miles), so a partial record never blanks them.
+        const old = r.id ? db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(String(r.id)) : null;
+        written += upsert(db, table, cols, clean(old ? { ...parseRow(old), ...r } : r, cols));
+      }
       db.exec('COMMIT');
     } catch (e) { db.exec('ROLLBACK'); throw e; }
+    if (written) mirror.poke();
+    for (const id of body.measure || []) measureLater(String(id));
     const since = +body.since || 0, out = { ok: true, written, cursor: now };
     for (const table of Object.keys(TABLES)) out[table] = db.prepare(`SELECT * FROM ${table} WHERE updated > ?`).all(since).map(parseRow);
     return out;
   },
 
   // { home: "address", mpg: 28, gas_price: 2.79 }  (any subset)
-  'GET /settings': () => ({ ok: true, settings: getSettings(db) }),
-  'POST /settings': async req => ({ ok: true, settings: putSettings(db, await readJson(req)) }),
+  'GET /settings': () => ({ ok: true, settings: publicSettings() }),
+  'POST /settings': async req => { putSettings(db, await readJson(req)); mirror.poke(); return { ok: true, settings: publicSettings() }; },
 
   // Measure a trip: home -> store -> each order in delivery order -> home.
   // Body: { id, store_address? }  Uses the batch's orders (by delivered_at) and the home address in settings.
   // Or pass { id, route: [{label, address}, ...] } to give the stops yourself.
-  'POST /measure': async req => {
-    const { id, store_address, route } = await readJson(req), s = getSettings(db);
-    const b = db.prepare('SELECT * FROM batches WHERE id = ?').get(id);
-    if (!b) throw new Error(`no batch ${id}`);
-    let stops = route;
-    if (!stops) {
-      if (!s.home) throw new Error('set your home address first: POST /settings {"home": "..."}');
-      const orders = db.prepare('SELECT customer, address, lat, lon FROM orders WHERE batch_id = ? AND deleted = 0 ORDER BY delivered_at, rowid').all(id);
-      stops = [{ label: 'Home', address: s.home }, { label: b.store || 'Store', address: store_address || b.store },
-        ...orders.map((o, i) => ({ label: o.customer || `Order ${i + 1}`, address: o.address, lat: o.lat, lon: o.lon })), { label: 'Home', address: s.home }];
-    }
-    const m = await measureRoute(stops);
-    db.prepare(`UPDATE batches SET route = ?, legs = ?, miles = ?, miles_source = 'route', mpg = COALESCE(mpg, ?), gas_price = COALESCE(gas_price, ?), updated = ? WHERE id = ?`)
-      .run(JSON.stringify(m.route), JSON.stringify(m.legs), m.miles, s.mpg ?? null, s.gas_price ?? null, Date.now(), id);
-    const nb = db.prepare('SELECT * FROM batches WHERE id = ?').get(id);
-    return { ok: true, miles: m.miles, legs: m.legs, gas: gasCost(nb, s) };
-  },
+  // Body: { id } measures the batch from its orders; or { id, route: [{label, address, lat?, lon?}, ...] }.
+  'POST /measure': async req => { const { id, route } = await readJson(req); return measureBatch(id, route); },
+
+  // The Apps Script to paste into the sheet, and the mirror's health.
+  'GET /sheet/script': () => scriptText(SHEET_KEY),
+  'GET /sheet/status': () => ({ ok: true, url_set: !!getSettings(db).sheet_url, ...mirror.state }),
+  'POST /sheet/push': async () => { await mirror.pushNow(); return { ok: !mirror.state.last_error, ...mirror.state }; },
 
   'GET /orders': (req, q) => ({ ok: true, orders: db.prepare(`SELECT * FROM orders WHERE deleted = 0 AND date BETWEEN ? AND ? ORDER BY date, delivered_at`).all(...range(q)).map(parseRow) }),
   'GET /promos': () => ({ ok: true, promos: db.prepare('SELECT * FROM promos WHERE deleted = 0 ORDER BY start_date').all().map(promoProgress) }),
@@ -128,10 +167,11 @@ const routes = {
 };
 
 createServer(async (req, res) => {
-  if (req.method === 'OPTIONS') return send(res, 204, {});
+  const o = req.headers.origin, reply = (code, body) => send(res, code, body, o);
+  if (req.method === 'OPTIONS') { res.writeHead(204, { 'access-control-allow-origin': allowOrigin(o), vary: 'origin', 'access-control-allow-headers': 'authorization, content-type', 'access-control-allow-methods': 'GET, POST, OPTIONS', 'access-control-max-age': '86400' }); return res.end(); }
   const url = new URL(req.url, 'http://x'), route = routes[`${req.method} ${url.pathname}`];
-  if (!route) return send(res, 404, { ok: false, error: 'not found' });
-  if (url.pathname !== '/health' && req.headers.authorization !== `Bearer ${TOKEN}`) return send(res, 401, { ok: false, error: 'bad token' });
-  try { send(res, 200, await route(req, url.searchParams)); }
-  catch (e) { send(res, 400, { ok: false, error: e.message }); }
+  if (!route) return reply(404, { ok: false, error: 'not found' });
+  if (url.pathname !== '/health' && req.headers.authorization !== `Bearer ${TOKEN}`) return reply(401, { ok: false, error: 'bad token' });
+  try { reply(200, await route(req, url.searchParams)); }
+  catch (e) { reply(400, { ok: false, error: e.message }); }
 }).listen(PORT, () => console.log(`drop-route backend on :${PORT}`));

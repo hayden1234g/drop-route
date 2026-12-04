@@ -76,6 +76,14 @@ body[data-view=route] [data-view=tips], body[data-view=tips] [data-view=route] {
 .taged span button { background: none; border: none; color: var(--dim); padding: 0 6px; font-size: 15px; }
 .logrow .edit { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 8px; }
 .logrow .edit .w { grid-column: 1 / -1; }
+.edit2 { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 8px; }
+.edit2 .w { grid-column: 1 / -1; } .edit2 label { font-size: 11px; color: var(--dim); }
+input[type=date] { width: 100%; }
+.logrow .money select { padding: 7px 6px; min-width: 0; }
+.trip { background: var(--card2); border: 1px solid var(--line); border-radius: 11px; padding: 10px; margin-top: 8px; }
+.trip .tl { display: flex; gap: 8px; align-items: baseline; } .trip .tl b { font-weight: 600; } .trip .tl .r { margin-left: auto; font-size: 12px; color: var(--dim); }
+.trip .nums { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 8px; font-size: 13px; }
+.trip .nums span { display: block; font-size: 10px; color: var(--dim); text-transform: uppercase; letter-spacing: .4px; }
 .logrow .edit label { font-size: 11px; color: var(--dim); }
 table.tt { width: 100%; border-collapse: collapse; font-size: 14px; margin-top: 8px; }
 table.tt th { text-align: left; font-size: 11px; color: var(--dim); text-transform: uppercase; letter-spacing: .5px; font-weight: 500; padding: 4px 6px; }
@@ -192,7 +200,7 @@ details summary { cursor: pointer; color: var(--dim); font-size: 13px; }
   </div>
   <div id="logList"></div>
   <div class="row" style="margin-top:10px"><button class="sm" id="moreLog" hidden>Show more</button></div>
-  <p class="muted" style="margin-top:10px">Every stop you mark ✓ Delivered lands here. Add the base pay and tip once Shipt shows the final amount, since tips can change after delivery. Tap the options that apply. The log lives on this phone, so connect a Google Sheet below for automatic backup, or use Export now and then.</p>
+  <p class="muted" style="margin-top:10px">Every stop you mark ✓ Delivered lands here. Add the base pay and tip once Shipt shows the final amount, since tips can change after delivery. A blank tip means pending. Tap the options that apply. Everything syncs to your home server (and from there to your Google Sheet) when connected below.</p>
   <div class="row"><button class="sm" id="exportCsv">Export CSV</button><button class="sm" id="importCsv">Import CSV</button><input type="file" id="importFile" accept=".csv,text/csv" hidden></div>
 </section>
 
@@ -223,9 +231,33 @@ details summary { cursor: pointer; color: var(--dim); font-size: 13px; }
 </section>
 
 <section data-view="tips">
-  <h2>Google Sheet backup</h2>
-  <div id="sheetStatus" class="muted"></div>
-  <div id="sheetSetup"></div>
+  <h2>Trips</h2>
+  <div class="tiles" id="tripTiles"></div>
+  <div id="tripList"></div>
+</section>
+
+<section data-view="tips">
+  <h2>Bonus promos</h2>
+  <div id="promoList"></div>
+  <details style="margin-top:10px"><summary>Add a promo</summary>
+    <div class="edit2">
+      <div class="w"><label>Name</label><input type="text" id="prLabel" placeholder="e.g. Weekend store bonus"></div>
+      <div class="w"><label>Stores it covers (comma-separated, blank = any)</label><input type="text" id="prStores" placeholder="e.g. Target Arboretum, Target Hancock"></div>
+      <div><label>From</label><input type="date" id="prStart"></div>
+      <div><label>Until</label><input type="date" id="prEnd"></div>
+      <div><label>Tier 1: orders</label><input type="number" inputmode="numeric" id="prN1" min="1"></div>
+      <div><label>Tier 1: $</label><input type="number" inputmode="decimal" id="prA1" min="0" step="0.01"></div>
+      <div><label>Tier 2: orders</label><input type="number" inputmode="numeric" id="prN2" min="1"></div>
+      <div><label>Tier 2: $ (on top)</label><input type="number" inputmode="decimal" id="prA2" min="0" step="0.01"></div>
+      <div class="w"><button class="sm primary" id="prAdd">Add promo</button></div>
+    </div>
+  </details>
+</section>
+
+<section data-view="tips">
+  <h2>Home server &amp; Google Sheet</h2>
+  <div id="piStatus" class="muted"></div>
+  <div id="piSetup"></div>
 </section>
 
 <section data-view="route">
@@ -248,7 +280,7 @@ const LS = {
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
 };
 const DEFAULT_TAGS = ['Left a note', 'Replaced item', 'Out of stock / refund', 'Tip was a %', 'Always does 20%', 'Raised tip after', 'Lowered tip after', 'Late', 'Heavy order', 'Bad weather'];
-const settings = Object.assign({ token: '', store: null, service: 4, allowEarly: true, returnStore: false, navApp: 'google', sheetUrl: '', sheetKey: '', tags: DEFAULT_TAGS.slice() }, LS.get('dr.settings', {}));
+const settings = Object.assign({ token: '', store: null, service: 4, allowEarly: true, returnStore: false, navApp: 'google', sheetUrl: '', sheetKey: '', apiUrl: '', apiToken: '', tags: DEFAULT_TAGS.slice() }, LS.get('dr.settings', {}));
 let sess = LS.get('dr.session', null);
 if (!sess || Date.now() - (sess.savedAt || 0) > 14 * 3600e3) sess = { stops: [], nextId: 1 };
 let stops = sess.stops;
@@ -256,7 +288,7 @@ let route = null;          // last computed plan
 let origin = null;         // {lat, lon, label, gps} the current plan starts from
 let map = null, mapLayer = null;
 const saveSettings = () => LS.set('dr.settings', settings);
-const saveSession = () => LS.set('dr.session', { stops, nextId: sess.nextId, savedAt: Date.now() });
+const saveSession = () => LS.set('dr.session', { stops, nextId: sess.nextId, tripId: sess.tripId || null, planAt: sess.planAt || null, savedAt: Date.now() });
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 function toast(msg, ms = 3500) { const t = document.createElement('div'); t.className = 'toast'; t.textContent = msg; document.body.appendChild(t); setTimeout(() => t.remove(), ms); }
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -458,9 +490,24 @@ function repeatBadge(s) {
   return `<div class="repeat">🔁 Repeat customer · ${h.n} past order${h.n > 1 ? 's' : ''}${h.avg != null ? ` · avg tip ${money(h.avg)}` : ''}${h.habits.length ? ` · ${h.habits.map(esc).join(', ')}` : ''}</div>`;
 }
 const newLogId = () => 'L' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+// One trip = home -> store -> these drop-offs -> home. Made on the first ✓ Delivered of a batch.
+let trips = LS.get('dr.trips', []);
+const saveTrips = () => LS.set('dr.trips', trips.slice(-200));
+function currentTrip(now) {
+  let t = trips.find(x => x.id === sess.tripId);
+  if (!t) {
+    const d = new Date(now);
+    t = { id: 'T' + localDate(now).replace(/-/g, '') + String(d.getHours()).padStart(2, '0') + String(d.getMinutes()).padStart(2, '0'), date: localDate(now), store: storeName(),
+      store_address: settings.store?.address || '', store_lat: settings.store?.lat ?? null, store_lon: settings.store?.lon ?? null, started_at: sess.planAt || now, ended_at: now, updated: now };
+    trips.push(t); sess.tripId = t.id;
+  }
+  return t;
+}
 function logDelivery(s) {
-  const id = newLogId();
-  log.push({ id, ts: Date.now(), date: localDate(), customer: s.customer || '', address: s.address, zip: zipOf(s.address, s.geo), lat: s.lat, lon: s.lon, store: storeName(), pay: null, tip: null, tags: [], note: s.note || '', updated: Date.now() });
+  const id = newLogId(), now = Date.now(), t = currentTrip(now);
+  t.ended_at = now; t.updated = now; saveTrips(); queueTrip(t.id);
+  log.push({ id, ts: now, date: localDate(), customer: s.customer || '', address: s.address, zip: zipOf(s.address, s.geo), lat: s.lat, lon: s.lon, store: storeName(), pay: null, tip: null, tags: [], note: s.note || '', updated: now,
+    batch_id: t.id, delivered_at: now, items: null, missing_items: null, dwelling: '', floor: null, responsive: null, tip_initial: null });
   s.logId = id; saveLog(); updateTipBadge(); queueSync(id);
 }
 $('#stops').addEventListener('input', e => {
@@ -482,7 +529,7 @@ $('#addStop').onclick = () => {
 };
 $('#clearAll').onclick = () => {
   if (!stops.length || !confirm('Remove all stops and the current route?')) return;
-  stops = []; route = null; origin = null; saveSession(); renderStops(); renderRoute();
+  stops = []; route = null; origin = null; sess.tripId = sess.planAt = null; saveSession(); renderStops(); renderRoute();
 };
 $('#readText').onclick = () => {
   const found = extractStops($('#pasteText').value.split('\n'));
@@ -812,7 +859,11 @@ $('#itin').addEventListener('click', e => {
   s.done = true; s.doneAt = Date.now(); logDelivery(s); saveSession(); renderStops();
   const left = stops.filter(x => !x.done && x.lat != null);
   if (left.length) plan({ from: { lat: s.lat, lon: s.lon, label: 'Last drop-off', address: s.address } });
-  else { route = null; renderRoute(); toast('All delivered 🎉'); }
+  else {
+    route = null; renderRoute(); toast('All delivered 🎉');
+    if (sess.tripId) { syncQ.measure.push(sess.tripId); saveQ(); scheduleSync(1500); }  // measure home -> store -> stops -> home
+    sess.tripId = sess.planAt = null; saveSession();
+  }
 });
 $('#doneList').addEventListener('click', e => {
   const b = e.target.closest('[data-undo]'); if (!b) return;
@@ -821,7 +872,7 @@ $('#doneList').addEventListener('click', e => {
 });
 
 // ---------- controls ----------
-$('#go').onclick = () => plan();
+$('#go').onclick = () => { if (!sess.tripId && !sess.planAt) { sess.planAt = Date.now(); saveSession(); } plan(); };
 async function replanFromHere(quiet) {
   let from = null;
   try { const g = await getGPS(); from = { ...g, label: 'You are here', gps: true }; }
@@ -885,7 +936,7 @@ function updateTipBadge() {
 function setView(v) {
   document.body.dataset.view = v;
   document.querySelectorAll('nav.tabs button').forEach(b => b.classList.toggle('on', b.dataset.v === v));
-  if (v === 'tips') { renderLog(); renderTipStats(); renderSheetSetup(); renderSheetStatus(); }
+  if (v === 'tips') { renderLog(); renderTipStats(); renderTrips(); renderPi(); renderPiStatus(); loadStats(); }
   else if (map) setTimeout(() => map.invalidateSize(), 50);
   window.scrollTo(0, 0);
 }
@@ -903,6 +954,14 @@ function renderLog() {
         <label>Pay $<input type="number" inputmode="decimal" step="0.01" min="0" data-k="pay" value="${e.pay ?? ''}"></label>
         <label>Tip $<input type="number" inputmode="decimal" step="0.01" min="0" data-k="tip" value="${e.tip ?? ''}"></label>
       </div>
+      <div class="money">
+        <label>Items<input type="number" inputmode="numeric" step="1" min="0" data-k="items" value="${e.items ?? ''}"></label>
+        <label>Missing<input type="number" inputmode="numeric" step="1" min="0" data-k="missing_items" value="${e.missing_items ?? ''}"></label>
+      </div>
+      <div class="money">
+        <label><select data-k="dwelling">${['', 'house', 'apartment', 'condo', 'business'].map(v => `<option value="${v}" ${(e.dwelling || '') === v ? 'selected' : ''}>${v || 'House or apt?'}</option>`).join('')}</select></label>
+        <label><select data-k="responsive">${[['', 'Replied? (didn\'t ask)'], ['1', 'Replied: yes'], ['0', 'Replied: no']].map(([v, t]) => `<option value="${v}" ${(e.responsive == null ? '' : e.responsive ? '1' : '0') === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+      </div>
       <div class="chips">${chipList(e).map(g => `<button class="chip-t ${(e.tags || []).includes(g) ? 'on' : ''}" data-tag="${esc(g)}">${esc(g)}</button>`).join('')}</div>
       ${e.note ? `<div class="addr2" style="margin-top:6px">📝 ${esc(e.note)}</div>` : ''}
       <details><summary>Edit</summary><div class="edit">
@@ -912,6 +971,8 @@ function renderLog() {
         <div class="w"><label>Address</label><input type="text" data-k="address" value="${esc(e.address)}"></div>
         <div><label>ZIP</label><input type="text" inputmode="numeric" maxlength="5" data-k="zip" value="${esc(e.zip)}"></div>
         <div><label>Store</label><input type="text" data-k="store" value="${esc(e.store)}" list="storeList"></div>
+        <div><label>Floor (apartments)</label><input type="number" inputmode="numeric" min="0" step="1" data-k="floor" value="${e.floor ?? ''}"></div>
+        <div><label>Tip when accepted $</label><input type="number" inputmode="decimal" min="0" step="0.01" data-k="tip_initial" value="${e.tip_initial ?? ''}"></div>
         <div class="w"><button class="sm" data-del-log>Delete this entry</button></div>
       </div></details>
     </div>`).join('') + `<datalist id="storeList">${[...new Set(log.map(e => e.store).filter(Boolean))].map(s => `<option value="${esc(s)}">`).join('')}</datalist>`
@@ -925,7 +986,8 @@ $('#logList').addEventListener('input', e => {
   const k = e.target.dataset.k; if (!k) return;
   const en = log.find(x => x.id === e.target.closest('.logrow').dataset.id); if (!en) return;
   let v = e.target.value;
-  if (k === 'pay' || k === 'tip') v = v === '' ? null : Math.max(0, +v);
+  if (['pay', 'tip', 'tip_initial', 'items', 'missing_items', 'floor'].includes(k)) v = v === '' ? null : Math.max(0, +v);
+  if (k === 'responsive') v = v === '' ? null : v === '1';
   en[k] = v;
   if (k === 'address' && !en.zip) en.zip = zipOf(v);
   if (k === 'address') { en.lat = en.lon = null; }
@@ -1028,148 +1090,198 @@ $('#addTag').onclick = () => {
 };
 $('#newTag').addEventListener('keydown', e => { if (e.key === 'Enter') $('#addTag').click(); });
 
-// ---------- Google Sheet backup (Apps Script web app bound to the user's sheet) ----------
-let syncQ = LS.get('dr.syncq', { up: [], del: [] });
-let syncTimer = null, syncing = false, lastSync = LS.get('dr.lastSync', null), syncErr = '';
+// ---------- Home server sync (Pi). The Pi is the source of truth and mirrors to a Google Sheet. ----------
+let syncQ = Object.assign({ up: [], del: [], trips: [], promos: [], measure: [] }, LS.get('dr.syncq', {}));
+let promos = LS.get('dr.promos', []), stats = LS.get('dr.stats', null);
+let syncTimer = null, syncing = false, lastSync = LS.get('dr.lastSync', null), syncErr = '', cursor = LS.get('dr.cursor', 0);
 const saveQ = () => LS.set('dr.syncq', syncQ);
+const connected = () => !!(settings.apiUrl && settings.apiToken);
 function queueSync(id, del) {
-  if (!settings.sheetUrl) return;
   if (del) { syncQ.up = syncQ.up.filter(x => x !== id); if (!syncQ.del.includes(id)) syncQ.del.push(id); }
   else if (!syncQ.up.includes(id)) syncQ.up.push(id);
-  saveQ(); scheduleSync(4000); renderSheetStatus();
+  saveQ(); scheduleSync(4000); renderPiStatus();
 }
-function scheduleSync(ms) { clearTimeout(syncTimer); syncTimer = setTimeout(runSync, ms); }
-const SHEET_COLS = ['id', 'date', 'customer', 'address', 'zip', 'store', 'pay', 'tip', 'tags', 'note', 'lat', 'lon', 'updated'];
-const toSheetRow = e => Object.fromEntries(SHEET_COLS.map(c => [c, c === 'tags' ? (e.tags || []).join('; ') : (e[c] ?? '')]));
-async function sheetCall(body) {
-  const r = await fetch(settings.sheetUrl, { method: 'POST', body: JSON.stringify({ key: settings.sheetKey, ...body }) }); // text/plain: no CORS preflight
-  let j; try { j = await r.json(); } catch { throw new Error(`unexpected reply (HTTP ${r.status}). Was it deployed with access "Anyone"?`); }
-  if (!j.ok) throw new Error(j.error || 'sheet error');
+function queueTrip(id) { if (!syncQ.trips.includes(id)) syncQ.trips.push(id); saveQ(); scheduleSync(4000); }
+function queuePromo(id) { if (!syncQ.promos.includes(id)) syncQ.promos.push(id); saveQ(); scheduleSync(500); }
+function scheduleSync(ms) { if (!connected()) return; clearTimeout(syncTimer); syncTimer = setTimeout(runSync, ms); }
+async function api(path, body) {
+  const r = await fetch(settings.apiUrl.replace(/\/+$/, '') + path, { method: body ? 'POST' : 'GET',
+    headers: Object.assign({ authorization: 'Bearer ' + settings.apiToken }, body ? { 'content-type': 'application/json' } : {}), body: body ? JSON.stringify(body) : undefined });
+  if ((r.headers.get('content-type') || '').startsWith('text/')) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.text(); }
+  let j; try { j = await r.json(); } catch { throw new Error(`unexpected reply (HTTP ${r.status})`); }
+  if (!j.ok) throw new Error(j.error === 'bad token' ? 'the server rejected the token' : j.error || 'HTTP ' + r.status);
   return j;
 }
-async function runSync() {
-  if (syncing || !settings.sheetUrl || (!syncQ.up.length && !syncQ.del.length)) return;
-  syncing = true;
-  const up = syncQ.up.slice(0, 200), del = syncQ.del.slice();
-  try {
-    await sheetCall({ action: 'sync', upsert: up.map(id => log.find(e => e.id === id)).filter(Boolean).map(toSheetRow), del });
-    syncQ.up = syncQ.up.filter(x => !up.includes(x)); syncQ.del = syncQ.del.filter(x => !del.includes(x)); saveQ();
-    lastSync = Date.now(); LS.set('dr.lastSync', lastSync); syncErr = '';
-    if (syncQ.up.length) scheduleSync(500);
-  } catch (e) { syncErr = e.message === 'Failed to fetch' ? 'no connection' : e.message; scheduleSync(60e3); }
-  syncing = false; renderSheetStatus();
+const ORDER_KEYS = ['id', 'batch_id', 'date', 'delivered_at', 'customer', 'address', 'zip', 'lat', 'lon', 'store', 'items', 'missing_items', 'dwelling', 'floor', 'responsive', 'pay', 'tip_initial', 'tip', 'tags', 'note', 'updated'];
+const toOrder = e => Object.fromEntries(ORDER_KEYS.map(k => [k, e[k] ?? (k === 'tags' ? [] : null)]));
+function mergeFrom(list, rows, keep) {
+  for (const r of rows) {
+    const i = list.findIndex(x => x.id === r.id);
+    if (r.deleted) { if (i >= 0) list.splice(i, 1); continue; }
+    if (i < 0) list.push(keep(r, null)); else if ((r.updated || 0) >= (list[i].updated || 0)) list[i] = keep(r, list[i]);
+  }
 }
-document.addEventListener('visibilitychange', () => { if (document.hidden) runSync(); });
+async function runSync() {
+  if (syncing || !connected()) return;
+  syncing = true;
+  const up = syncQ.up.slice(0, 200), del = syncQ.del.slice(), tq = syncQ.trips.slice(), pq = syncQ.promos.slice(), mq = syncQ.measure.slice();
+  try {
+    const now = Date.now();
+    const j = await api('/sync', { since: cursor,
+      orders: up.map(id => log.find(e => e.id === id)).filter(Boolean).map(toOrder).concat(del.map(id => ({ id, deleted: true, updated: now }))),
+      batches: tq.map(id => trips.find(t => t.id === id)).filter(Boolean),
+      promos: pq.map(id => promos.find(p => p.id === id)).filter(Boolean), measure: mq });
+    syncQ.up = syncQ.up.filter(x => !up.includes(x)); syncQ.del = syncQ.del.filter(x => !del.includes(x));
+    syncQ.trips = syncQ.trips.filter(x => !tq.includes(x)); syncQ.promos = syncQ.promos.filter(x => !pq.includes(x)); syncQ.measure = syncQ.measure.filter(x => !mq.includes(x)); saveQ();
+    // Changes on the server (another device, the Pi measuring a trip) come back here.
+    mergeFrom(log, (j.orders || []).filter(o => !syncQ.up.includes(o.id)), (o, old) => ({ ...(old || {}), ...o, ts: old?.ts ?? o.delivered_at ?? o.updated }));
+    mergeFrom(trips, j.batches || [], (b, old) => ({ ...(old || {}), ...b }));
+    mergeFrom(promos, j.promos || [], p => p);
+    cursor = j.cursor; LS.set('dr.cursor', cursor); saveLog(); saveTrips(); LS.set('dr.promos', promos);
+    lastSync = Date.now(); LS.set('dr.lastSync', lastSync); syncErr = '';
+    updateTipBadge();
+    if (document.body.dataset.view === 'tips' && (j.orders?.length || j.batches?.length)) { renderLog(); renderTipStats(); }
+    if (syncQ.up.length) scheduleSync(500);
+    loadStats(mq.length ? 6000 : 0);
+  } catch (e) { syncErr = e.message === 'Failed to fetch' ? 'no connection' : e.message; scheduleSync(60e3); }
+  syncing = false; renderPiStatus();
+}
+document.addEventListener('visibilitychange', () => { if (document.hidden) runSync(); else scheduleSync(800); });
 window.addEventListener('online', () => scheduleSync(1000));
-function renderSheetStatus() {
-  const el = $('#sheetStatus'); if (!el) return;
-  if (!settings.sheetUrl) { el.textContent = 'Not connected. Every logged order can copy itself to a Google Sheet you own.'; return; }
-  const waiting = syncQ.up.length + syncQ.del.length;
-  el.innerHTML = (syncErr ? `<span style="color:var(--warn)">⚠ Last backup failed: ${esc(syncErr)}. It'll retry automatically.</span><br>` : '') +
-    (lastSync ? `✓ Last backed up ${fmtDay(localDate(lastSync))} ${fmtTime(lastSync)}` : 'Connected, not backed up yet') +
+
+let statsTimer = null;
+function loadStats(delay = 0) {
+  if (!connected()) return;
+  clearTimeout(statsTimer);
+  statsTimer = setTimeout(async () => {
+    try { stats = await api('/stats'); LS.set('dr.stats', stats); renderTrips(); } catch {}
+  }, delay);
+}
+const fmtMiles = m => m == null ? '—' : (+m).toFixed(1) + ' mi';
+const moneyOr = v => v == null ? '—' : money(v);
+function renderTrips() {
+  const T = stats?.totals;
+  $('#tripTiles').innerHTML = !connected() ? '' : T ? `
+    <div><b>${money(T.net)}</b><span>Net after gas</span></div>
+    <div><b>${T.per_mile != null ? money(T.per_mile) : '—'}</b><span>Per mile</span></div>
+    <div><b>${T.per_hour != null ? money(T.per_hour) : '—'}</b><span>Per hour</span></div>
+    <div><b>${fmtMiles(T.miles)}</b><span>Driven</span></div>
+    <div><b>${money(T.gas)}</b><span>Gas</span></div>
+    <div><b>${money(T.bonus)}</b><span>Promo bonus</span></div>` : '';
+  const rows = (stats?.batches || []).slice().reverse().slice(0, 20);
+  $('#tripList').innerHTML = !connected() ? `<p class="muted">Connect your home server below to track trips, miles and gas.</p>`
+    : !rows.length ? `<p class="muted">Each batch you deliver becomes a trip here: home → store → drop-offs → home, measured when you mark the last stop delivered.</p>`
+    : rows.map(b => `<div class="trip">
+      <div class="tl"><b>${esc(fmtDay(b.date))}</b><span class="muted">${esc(b.store || '')}</span><span class="r">${b.orders} order${b.orders === 1 ? '' : 's'}${b.tips_pending ? ` · ${b.tips_pending} tip${b.tips_pending > 1 ? 's' : ''} pending` : ''}</span></div>
+      <div class="nums">
+        <div><span>Pay + tips</span>${money(b.gross)}</div><div><span>Miles</span>${fmtMiles(b.miles)}</div>
+        <div><span>Gas</span>${moneyOr(b.gas)}</div><div><span>Net</span>${moneyOr(b.net)}</div>
+        <div><span>$/mile</span>${b.per_mile != null ? money(b.per_mile) : '—'}</div><div><span>$/hour</span>${b.per_hour != null ? money(b.per_hour) : '—'}</div>
+        <div><span>Hours</span>${b.hours != null ? b.hours.toFixed(2) : '—'}</div><div><span>Items</span>${b.items ?? '—'}</div>
+      </div>
+      ${b.legs?.length ? `<details><summary class="muted" style="font-size:12px">Route legs</summary>${b.legs.map(l => `<div class="muted" style="font-size:12px">${esc(l.from)} → ${esc(l.to)}: ${l.miles} mi · ${l.minutes} min</div>`).join('')}</details>`
+        : `<button class="sm" data-measure="${esc(b.id)}" style="margin-top:8px">Measure miles</button>`}
+    </div>`).join('');
+  renderPromos();
+}
+$('#tripList').addEventListener('click', e => {
+  const b = e.target.closest('[data-measure]'); if (!b) return;
+  b.disabled = true; b.textContent = 'Measuring…';
+  api('/measure', { id: b.dataset.measure }).then(() => loadStats()).catch(err => { toast('Could not measure: ' + err.message, 6000); b.disabled = false; b.textContent = 'Measure miles'; });
+});
+function renderPromos() {
+  const prog = new Map((stats?.promos || []).map(p => [p.id, p]));
+  const list = promos.filter(p => !p.deleted).sort((a, b) => (b.start_date || '').localeCompare(a.start_date || ''));
+  $('#promoList').innerHTML = list.length ? list.map(p => {
+    const g = prog.get(p.id), tiers = (p.tiers || []).map(t => `${t.orders} → $${t.amount}`).join(', ');
+    const expired = p.end_date && p.end_date < localDate();
+    return `<div class="trip"><div class="tl"><b>${esc(p.label || 'Promo')}</b><span class="r">${esc(fmtDay(p.start_date))}${p.end_date ? ' – ' + esc(fmtDay(p.end_date)) : ''}${expired ? ' · ended' : ''}</span></div>
+      <div class="muted" style="font-size:13px">${(p.stores || []).length ? 'Only at ' + esc(p.stores.join(', ')) : 'Any store'} · ${esc(tiers)}</div>
+      ${g ? `<div style="margin-top:6px">${g.orders} order${g.orders === 1 ? '' : 's'} so far · earned <b>${money(g.earned)}</b>${g.next && !expired ? ` · <span style="color:var(--warn)">${g.next.orders_to_go} more order${g.next.orders_to_go > 1 ? 's' : ''} → $${g.next.amount}</span>` : ''}</div>` : ''}
+      <button class="sm" data-del-promo="${esc(p.id)}" style="margin-top:8px">Delete</button></div>`;
+  }).join('') : `<p class="muted">${connected() ? 'No promos yet.' : 'Connect your home server to track bonus promos.'}</p>`;
+}
+$('#promoList').addEventListener('click', e => {
+  const b = e.target.closest('[data-del-promo]'); if (!b || !confirm('Delete this promo?')) return;
+  const p = promos.find(x => x.id === b.dataset.delPromo); if (!p) return;
+  p.deleted = true; p.updated = Date.now(); LS.set('dr.promos', promos); queuePromo(p.id); renderPromos();
+});
+$('#prAdd').onclick = () => {
+  const tiers = [[$('#prN1').value, $('#prA1').value], [$('#prN2').value, $('#prA2').value]].filter(([n, a]) => +n > 0 && a !== '').map(([n, a]) => ({ orders: +n, amount: +a }));
+  if (!tiers.length) { toast('Give at least one tier: orders and $.'); return; }
+  const p = { id: 'P' + Date.now().toString(36), label: $('#prLabel').value.trim(), stores: $('#prStores').value.split(',').map(x => x.trim()).filter(Boolean),
+    start_date: $('#prStart').value || localDate(), end_date: $('#prEnd').value || null, tiers, note: '', updated: Date.now() };
+  promos.push(p); LS.set('dr.promos', promos); queuePromo(p.id); loadStats(3000); renderPromos();
+  ['#prLabel', '#prStores', '#prEnd', '#prN1', '#prA1', '#prN2', '#prA2'].forEach(s => $(s).value = '');
+  $('#promoList').closest('section').querySelector('details').open = false;
+};
+
+function renderPiStatus() {
+  const el = $('#piStatus'); if (!el) return;
+  if (!connected()) { el.textContent = 'Not connected. Your log stays on this phone until you connect your home server.'; return; }
+  const waiting = syncQ.up.length + syncQ.del.length + syncQ.trips.length + syncQ.promos.length;
+  el.innerHTML = (syncErr ? `<span style="color:var(--warn)">⚠ Last sync failed: ${esc(syncErr)}. It'll retry automatically.</span><br>` : '') +
+    (lastSync ? `✓ Synced ${fmtDay(localDate(lastSync))} ${fmtTime(lastSync)}` : 'Connected, not synced yet') +
     (waiting ? ` · ${waiting} change${waiting > 1 ? 's' : ''} waiting` : ' · all caught up');
 }
-function scriptCode() {
-  return `// Drop Route backup: paste into Extensions > Apps Script, then Deploy > New deployment > Web app.
-const KEY = '${settings.sheetKey}';
-const HEAD = ${JSON.stringify(SHEET_COLS)};
-function sheet_() {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  let sh = ss.getSheetByName('Tips') || ss.insertSheet('Tips');
-  if (sh.getLastRow() === 0) {
-    sh.appendRow(HEAD); sh.setFrozenRows(1);
-    sh.getRange(1, 1, 1, HEAD.length).setFontWeight('bold');
-    sh.getRange('B:B').setNumberFormat('@'); sh.getRange('E:E').setNumberFormat('@'); // keep dates & ZIPs as typed
-  }
-  return sh;
-}
-function out_(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
-function doGet() { return out_({ ok: true, msg: 'Drop Route backup is running.' }); }
-function doPost(e) {
-  const lock = LockService.getScriptLock(); lock.waitLock(20000);
-  try {
-    const req = JSON.parse(e.postData.contents);
-    if (req.key !== KEY) return out_({ ok: false, error: 'wrong key' });
-    const sh = sheet_(), n = sh.getLastRow() - 1;
-    const data = n > 0 ? sh.getRange(2, 1, n, HEAD.length).getValues() : [];
-    if (req.action === 'get') return out_({ ok: true, rows: data.map(r => Object.fromEntries(HEAD.map((h, i) => [h, r[i]]))) });
-    if (req.action === 'ping') return out_({ ok: true, rows: n });
-    const idx = new Map(data.map((r, i) => [String(r[0]), i]));
-    for (const row of req.upsert || []) {
-      const vals = [HEAD.map(h => row[h] == null ? '' : row[h])];
-      if (idx.has(row.id) && idx.get(row.id) >= 0) sh.getRange(idx.get(row.id) + 2, 1, 1, HEAD.length).setValues(vals);
-      else { sh.getRange(sh.getLastRow() + 1, 1, 1, HEAD.length).setValues(vals); idx.set(row.id, -1); }
-    }
-    (req.del || []).map(id => idx.get(id)).filter(i => i != null && i >= 0).sort((a, b) => b - a).forEach(i => sh.deleteRow(i + 2));
-    return out_({ ok: true });
-  } finally { lock.releaseLock(); }
-}`;
-}
-function connectLink() { return location.origin + location.pathname + '#sheet=' + btoa(JSON.stringify({ u: settings.sheetUrl, k: settings.sheetKey })); }
-function renderSheetSetup() {
-  if (!settings.sheetKey) { settings.sheetKey = Array.from(crypto.getRandomValues(new Uint8Array(18)), b => b.toString(16).padStart(2, '0')).join(''); saveSettings(); }
-  const el = $('#sheetSetup');
-  if (settings.sheetUrl) {
-    el.innerHTML = `<div class="row" style="margin-top:10px">
-        <button class="sm" id="syncAll">Back up everything now</button>
-        <button class="sm" id="pullSheet">Restore from sheet</button>
-        <button class="sm" id="phoneLink">Copy link for another device</button>
-        <button class="sm" id="disconnect" style="margin-left:auto">Disconnect</button></div>
-      <p class="muted" style="margin-top:8px">Changes copy to the <b>Tips</b> tab of your sheet a few seconds after you make them (retried if you're offline). Restore merges the sheet into this device, so use it on a new phone.</p>`;
-    $('#syncAll').onclick = () => { log.forEach(e => { if (!syncQ.up.includes(e.id)) syncQ.up.push(e.id); }); saveQ(); renderSheetStatus(); runSync(); };
-    $('#pullSheet').onclick = pullFromSheet;
-    $('#phoneLink').onclick = () => copyText(connectLink(), 'Link copied. Open it on your phone to connect it to the same sheet. Keep it private: it can read your log.');
-    $('#disconnect').onclick = () => { if (!confirm('Stop backing up to this sheet? (The sheet keeps what it has.)')) return; settings.sheetUrl = ''; saveSettings(); syncQ = { up: [], del: [] }; saveQ(); renderSheetSetup(); renderSheetStatus(); };
+const DEFAULT_API = 'https://pd.taile46841.ts.net/drop';
+async function renderPi() {
+  const el = $('#piSetup');
+  if (!connected()) {
+    el.innerHTML = `<div class="edit2"><div class="w"><label>Server address</label><input type="text" id="piUrl" value="${esc(settings.apiUrl || DEFAULT_API)}" autocomplete="off"></div>
+      <div class="w"><label>Token</label><input type="password" id="piTok" autocomplete="off"></div>
+      <div class="w"><button class="sm primary" id="piConnect">Connect</button></div></div>
+      <p class="muted" style="margin-top:8px">Easiest: open the connect link Claude made for you on this phone. It fills these in.</p>`;
+    $('#piConnect').onclick = () => connectPi($('#piUrl').value.trim(), $('#piTok').value.trim());
     return;
   }
-  el.innerHTML = `<ol class="muted" style="padding-left:18px; margin:10px 0 0">
-      <li>On a computer, open <a href="https://sheets.new" target="_blank" rel="noopener" style="color:var(--blue)">sheets.new</a> and name the new sheet (e.g. "Drop Route tips").</li>
-      <li><b>Extensions → Apps Script</b>. Delete what's there and paste the script: <button class="sm" id="copyScript">Copy script</button></li>
-      <li>Click <b>Deploy → New deployment</b>. Under type, choose <b>Web app</b>. Set <i>Execute as</i> to <b>Me</b> and <i>Who has access</i> to <b>Anyone</b>, then Deploy and allow access.</li>
-      <li>Copy the <b>Web app URL</b> (ends in <code>/exec</code>) and paste it here:</li></ol>
-    <div class="row" style="margin-top:8px"><input type="text" id="sheetUrlIn" class="grow" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off"><button class="sm primary" id="connectSheet">Connect</button></div>
-    <p class="muted" style="margin-top:8px">The script includes a secret key from this device, so only Drop Route can read or write the sheet. If you set it up on your computer, use "Copy link for another device" afterwards to connect your phone.</p>`;
-  $('#copyScript').onclick = () => copyText(scriptCode(), 'Script copied. Paste it into Apps Script.');
-  $('#connectSheet').onclick = async () => {
+  let s = stats?.settings || {}, sh = null;
+  try { s = (await api('/settings')).settings; sh = await api('/sheet/status'); } catch (e) { syncErr = e.message; renderPiStatus(); }
+  el.innerHTML = `<div class="edit2" style="margin-top:10px">
+      <div class="w"><label>Home address (trips start and end here)</label><input type="text" id="setHome" value="${esc(s.home || '')}"></div>
+      <div><label>Car MPG</label><input type="number" inputmode="decimal" step="0.1" id="setMpg" value="${s.mpg ?? ''}"></div>
+      <div><label>Gas $/gallon${s.gas_price_date ? ' (' + esc(fmtDay(s.gas_price_date)) + ')' : ''}</label><input type="number" inputmode="decimal" step="0.01" id="setGas" value="${s.gas_price ?? ''}"></div>
+      <div class="w"><button class="sm" id="saveSet">Save</button></div></div>
+    <h3 style="margin:14px 0 4px; font-size:14px">Google Sheet mirror</h3>
+    <p class="muted">${sh?.last_ok ? `✓ Sheet updated ${fmtDay(localDate(sh.last_ok))} ${fmtTime(sh.last_ok)}` : sh?.url_set ? 'Sheet connected, not updated yet.' : 'Not set up yet.'}${sh?.last_error ? `<br><span style="color:var(--warn)">⚠ ${esc(sh.last_error)}</span>` : ''}</p>
+    <p class="muted">The server copies everything to your sheet after each change. The Tips, Trips, Promos and Settings tabs get rewritten each time, so play in Summary or your own tabs.</p>
+    <div class="row" style="margin-top:6px"><button class="sm" id="copySheetScript">Copy sheet script</button><button class="sm" id="pushSheet" ${sh?.url_set ? '' : 'hidden'}>Update sheet now</button></div>
+    <div class="row" style="margin-top:6px"><input type="text" id="sheetUrlIn" class="grow" placeholder="Web app URL (…/exec)" autocomplete="off"><button class="sm" id="setSheet">${sh?.url_set ? 'Change' : 'Connect sheet'}</button></div>
+    <div class="row" style="margin-top:12px"><button class="sm" id="syncAll">Send everything again</button><button class="sm" id="disconnect" style="margin-left:auto">Disconnect</button></div>`;
+  $('#saveSet').onclick = async () => {
+    const body = { home: $('#setHome').value.trim(), mpg: +$('#setMpg').value || null };
+    const gas = +$('#setGas').value || null; if (gas !== (s.gas_price ?? null)) { body.gas_price = gas; body.gas_price_date = localDate(); }
+    try { await api('/settings', body); toast('Saved.'); loadStats(); renderPi(); } catch (e) { toast('Not saved: ' + e.message, 6000); }
+  };
+  $('#copySheetScript').onclick = async () => { try { copyText(await api('/sheet/script'), 'Script copied. Paste it into your sheet: Extensions → Apps Script.'); } catch (e) { toast(e.message); } };
+  $('#pushSheet').onclick = async () => { try { await api('/sheet/push', {}); toast('Sheet updated.'); } catch (e) { toast('Sheet: ' + e.message, 6000); } renderPi(); };
+  $('#setSheet').onclick = async () => {
     const u = $('#sheetUrlIn').value.trim();
     if (!/^https:\/\/script\.google(usercontent)?\.com\/.+\/exec$/.test(u)) { toast('That should be a script.google.com URL ending in /exec.'); return; }
-    settings.sheetUrl = u;
-    try { const j = await sheetCall({ action: 'ping' }); saveSettings(); toast(`Connected. The sheet has ${j.rows > 0 ? j.rows : 0} rows.`); }
-    catch (e) { settings.sheetUrl = ''; toast('Could not connect: ' + (e.message === 'Failed to fetch' ? 'check the URL and that access is "Anyone"' : e.message), 6000); return; }
-    log.forEach(e => syncQ.up.push(e.id)); saveQ();
-    renderSheetSetup(); renderSheetStatus(); runSync();
+    try { await api('/settings', { sheet_url: u }); await api('/sheet/push', {}); toast('Sheet connected and filled in.'); } catch (e) { toast('Sheet: ' + e.message, 7000); }
+    renderPi();
   };
+  $('#syncAll').onclick = () => { log.forEach(e => { if (!syncQ.up.includes(e.id)) syncQ.up.push(e.id); }); trips.forEach(t => queueTrip(t.id)); saveQ(); renderPiStatus(); runSync(); };
+  $('#disconnect').onclick = () => { if (!confirm('Disconnect this phone from your home server? (The server keeps everything.)')) return; settings.apiToken = ''; saveSettings(); renderPi(); renderPiStatus(); renderTrips(); };
+}
+async function connectPi(u, t) {
+  if (!/^https:\/\//.test(u) || !t) { toast('Need an https:// server address and a token.'); return; }
+  settings.apiUrl = u; settings.apiToken = t;
+  try { await api('/settings'); } catch (e) { settings.apiToken = ''; toast('Could not connect: ' + (e.message === 'Failed to fetch' ? 'server unreachable' : e.message), 6000); return; }
+  saveSettings(); cursor = 0; LS.set('dr.cursor', 0);
+  log.forEach(e => { if (!syncQ.up.includes(e.id)) syncQ.up.push(e.id); }); trips.forEach(x => { if (!syncQ.trips.includes(x.id)) syncQ.trips.push(x.id); }); saveQ();
+  toast('Connected to your home server.'); await runSync(); renderPi(); renderLog(); renderTipStats();
 }
 async function copyText(t, msg) {
   try { await navigator.clipboard.writeText(t); toast(msg, 5000); }
   catch { prompt('Copy this:', t); }
 }
-async function pullFromSheet() {
-  try {
-    const j = await sheetCall({ action: 'get' });
-    let added = 0, updated = 0;
-    for (const r of j.rows || []) {
-      if (!r.id) continue;
-      const num = v => v === '' || v == null ? null : +v;
-      const en = { id: String(r.id), date: String(r.date || '').slice(0, 10), customer: String(r.customer || ''), address: String(r.address || ''), zip: String(r.zip || ''), store: String(r.store || ''),
-        pay: num(r.pay), tip: num(r.tip), tags: String(r.tags || '').split(';').map(s => s.trim()).filter(Boolean), note: String(r.note || ''), lat: num(r.lat), lon: num(r.lon), updated: +r.updated || 0 };
-      const i = log.findIndex(x => x.id === en.id);
-      if (i < 0) { log.push({ ts: en.updated || Date.now(), ...en }); added++; }
-      else if ((en.updated || 0) > (log[i].updated || 0)) { log[i] = { ...log[i], ...en }; updated++; }
-    }
-    saveLog(); updateTipBadge(); renderLog(); renderTipStats();
-    toast(`Restored: ${added} new, ${updated} updated.`);
-  } catch (e) { toast('Restore failed: ' + e.message, 6000); }
-}
-// one-tap connect from a link made on another device: #sheet=<base64>
+// one-tap connect: #pi=<base64 {u, t}> (made by Claude, keep it private: it carries the token)
 (function () {
-  const m = location.hash.match(/#sheet=([A-Za-z0-9+/=]+)/);
+  const m = location.hash.match(/#pi=([A-Za-z0-9+/=_-]+)/);
   if (!m) return;
-  try {
-    const o = JSON.parse(atob(m[1]));
-    if (o.u && o.k) { settings.sheetUrl = o.u; settings.sheetKey = o.k; saveSettings(); setTimeout(() => { toast('Connected to your Google Sheet backup. Tap Restore on the Tips tab to pull past orders.', 6000); }, 300); }
-  } catch {}
   history.replaceState(null, '', location.pathname);
+  try { const o = JSON.parse(atob(m[1].replace(/-/g, '+').replace(/_/g, '/'))); if (o.u && o.t) setTimeout(() => { setView('tips'); connectPi(o.u, o.t); }, 300); } catch {}
 })();
 function drawTipMap(zips) {
   const pts = zips.filter(z => z.clat != null);
@@ -1193,7 +1305,8 @@ function drawTipMap(zips) {
 }
 
 // CSV backup
-const CSV_COLS = ['id', 'date', 'customer', 'address', 'zip', 'store', 'pay', 'tip', 'tags', 'note', 'lat', 'lon', 'updated'];
+const CSV_COLS = ['id', 'date', 'customer', 'address', 'zip', 'store', 'pay', 'tip', 'tags', 'note', 'lat', 'lon', 'updated',
+  'batch_id', 'delivered_at', 'items', 'missing_items', 'dwelling', 'floor', 'responsive', 'tip_initial'];
 function toCSV() {
   const cell = v => { const s = String(v ?? ''); return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
   return [CSV_COLS.join(',')].concat(log.map(e => CSV_COLS.map(c => cell(c === 'tags' ? (e.tags || []).join('; ') : e[c])).join(','))).join('\r\n');
@@ -1228,7 +1341,9 @@ $('#importFile').onchange = async e => {
     const o = {}; head.forEach((h, i) => o[h] = r[i] ?? '');
     const num = v => v === '' || v == null ? null : +v;
     const en = { id: o.id || 'L' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), ts: Date.now(), date: o.date || localDate(), customer: o.customer || '', address: o.address || '', zip: (o.zip || zipOf(o.address)).slice(0, 5), store: o.store || '', pay: num(o.pay), tip: num(o.tip), lat: num(o.lat), lon: num(o.lon),
-      tags: (o.tags || '').split(';').map(s => s.trim()).filter(Boolean), note: o.note || '', updated: +o.updated || Date.now() };
+      tags: (o.tags || '').split(';').map(s => s.trim()).filter(Boolean), note: o.note || '', updated: +o.updated || Date.now(),
+      batch_id: o.batch_id || null, delivered_at: num(o.delivered_at), items: num(o.items), missing_items: num(o.missing_items), dwelling: o.dwelling || '', floor: num(o.floor),
+      responsive: o.responsive === '' || o.responsive == null ? null : /^(true|1|yes)$/i.test(o.responsive), tip_initial: num(o.tip_initial) };
     const i = log.findIndex(x => x.id === en.id);
     if (i >= 0) { log[i] = { ...log[i], ...en, ts: log[i].ts }; updated++; } else { log.push(en); added++; }
     queueSync(en.id);
@@ -1240,7 +1355,7 @@ $('#importFile').onchange = async e => {
 renderStops();
 renderRoute();
 updateTipBadge();
-if (settings.sheetUrl && (syncQ.up.length || syncQ.del.length)) scheduleSync(2000);
+scheduleSync(1500);
 </script>
 </body>
 </html>

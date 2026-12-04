@@ -74,16 +74,21 @@ export function openDb(file) {
     CREATE INDEX IF NOT EXISTS orders_updated ON orders(updated);
     CREATE INDEX IF NOT EXISTS batches_updated ON batches(updated);
   `);
+  // Columns added after the first version: add them to older databases.
+  const add = (table, col, type) => { if (!db.prepare(`PRAGMA table_info(${table})`).all().some(c => c.name === col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${type}`); };
+  add('batches', 'store_address', "TEXT NOT NULL DEFAULT ''");
+  add('batches', 'store_lat', 'REAL');
+  add('batches', 'store_lon', 'REAL');
   return db;
 }
 
-export const BATCH_COLS = ['id', 'date', 'store', 'offer_pay', 'started_at', 'ended_at', 'miles', 'miles_source', 'odometer_start', 'odometer_end', 'route', 'legs', 'mpg', 'gas_price', 'note', 'updated', 'deleted'];
+export const BATCH_COLS = ['id', 'date', 'store', 'store_address', 'store_lat', 'store_lon', 'offer_pay', 'started_at', 'ended_at', 'miles', 'miles_source', 'odometer_start', 'odometer_end', 'route', 'legs', 'mpg', 'gas_price', 'note', 'updated', 'deleted'];
 export const ORDER_COLS = ['id', 'batch_id', 'date', 'delivered_at', 'customer', 'address', 'zip', 'lat', 'lon', 'store', 'items', 'missing_items', 'dwelling', 'floor', 'responsive', 'pay', 'tip_initial', 'tip', 'tags', 'note', 'updated', 'deleted'];
 export const PROMO_COLS = ['id', 'label', 'start_date', 'end_date', 'tiers', 'stores', 'note', 'updated', 'deleted'];
 const JSON_COLS = new Set(['route', 'legs', 'tiers', 'stores']);
 
 const num = v => (v === '' || v == null || Number.isNaN(+v) ? null : +v);
-const NUMERIC = new Set(['offer_pay', 'started_at', 'ended_at', 'miles', 'odometer_start', 'odometer_end', 'mpg', 'gas_price', 'delivered_at', 'lat', 'lon', 'items', 'missing_items', 'floor', 'pay', 'tip_initial', 'tip']);
+const NUMERIC = new Set(['store_lat', 'store_lon', 'offer_pay', 'started_at', 'ended_at', 'miles', 'odometer_start', 'odometer_end', 'mpg', 'gas_price', 'delivered_at', 'lat', 'lon', 'items', 'missing_items', 'floor', 'pay', 'tip_initial', 'tip']);
 
 // Normalise an incoming record to the table's columns. Unknown keys are dropped.
 export function clean(rec, cols) {
@@ -123,9 +128,10 @@ export const parseRow = r => {
   return o;
 };
 
+export const SETTING_KEYS = ['home', 'home_lat', 'home_lon', 'mpg', 'gas_price', 'gas_price_date', 'sheet_url'];
 export const getSettings = db => Object.fromEntries(db.prepare('SELECT key, value FROM settings').all().map(r => [r.key, JSON.parse(r.value)]));
 export function putSettings(db, obj) {
   const st = db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
-  for (const [k, v] of Object.entries(obj)) if (['home', 'mpg', 'gas_price'].includes(k)) st.run(k, JSON.stringify(v));
+  for (const [k, v] of Object.entries(obj)) if (SETTING_KEYS.includes(k)) st.run(k, JSON.stringify(v));
   return getSettings(db);
 }
