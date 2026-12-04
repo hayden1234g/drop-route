@@ -61,6 +61,7 @@ export function openDb(file) {
       start_date TEXT NOT NULL,              -- orders delivered on/after this count
       end_date   TEXT,                       -- last day it counts; NULL = no deadline known
       tiers      TEXT NOT NULL DEFAULT '[]', -- JSON [{orders: 2, amount: 10}, {orders: 3, amount: 30}], amounts are additive
+      stores     TEXT NOT NULL DEFAULT '[]', -- JSON list of store names that count; empty = any store. Matched as a case-insensitive substring of the order's store.
       note       TEXT NOT NULL DEFAULT '',
       updated    INTEGER NOT NULL,
       deleted    INTEGER NOT NULL DEFAULT 0
@@ -78,8 +79,8 @@ export function openDb(file) {
 
 export const BATCH_COLS = ['id', 'date', 'store', 'offer_pay', 'started_at', 'ended_at', 'miles', 'miles_source', 'odometer_start', 'odometer_end', 'route', 'legs', 'mpg', 'gas_price', 'note', 'updated', 'deleted'];
 export const ORDER_COLS = ['id', 'batch_id', 'date', 'delivered_at', 'customer', 'address', 'zip', 'lat', 'lon', 'store', 'items', 'missing_items', 'dwelling', 'floor', 'responsive', 'pay', 'tip_initial', 'tip', 'tags', 'note', 'updated', 'deleted'];
-export const PROMO_COLS = ['id', 'label', 'start_date', 'end_date', 'tiers', 'note', 'updated', 'deleted'];
-const JSON_COLS = new Set(['route', 'legs', 'tiers']);
+export const PROMO_COLS = ['id', 'label', 'start_date', 'end_date', 'tiers', 'stores', 'note', 'updated', 'deleted'];
+const JSON_COLS = new Set(['route', 'legs', 'tiers', 'stores']);
 
 const num = v => (v === '' || v == null || Number.isNaN(+v) ? null : +v);
 const NUMERIC = new Set(['offer_pay', 'started_at', 'ended_at', 'miles', 'odometer_start', 'odometer_end', 'mpg', 'gas_price', 'delivered_at', 'lat', 'lon', 'items', 'missing_items', 'floor', 'pay', 'tip_initial', 'tip']);

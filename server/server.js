@@ -22,11 +22,14 @@ function gasCost(b, s) {
 }
 
 // How far along each promo is. Tiers are additive: 2 orders -> $10, then 3 orders -> $30 more.
+// Only orders from the promo's stores count (any store if it lists none).
 function promoProgress(p) {
   const tiers = JSON.parse(p.tiers || '[]').sort((a, b) => a.orders - b.orders);
-  const { n } = db.prepare(`SELECT COUNT(*) AS n FROM orders WHERE deleted = 0 AND date >= ? AND date <= ?`).get(p.start_date, p.end_date || '9999-99-99');
+  const stores = JSON.parse(p.stores || '[]').map(s => s.toLowerCase());
+  const n = db.prepare(`SELECT store FROM orders WHERE deleted = 0 AND date >= ? AND date <= ?`).all(p.start_date, p.end_date || '9999-99-99')
+    .filter(o => !stores.length || stores.some(s => o.store.toLowerCase().includes(s))).length;
   const earned = tiers.filter(t => n >= t.orders), next = tiers.find(t => n < t.orders);
-  return { id: p.id, label: p.label, start_date: p.start_date, end_date: p.end_date, orders: n,
+  return { id: p.id, label: p.label, stores, start_date: p.start_date, end_date: p.end_date, orders: n,
     earned: earned.reduce((a, t) => a + t.amount, 0), still_available: tiers.filter(t => n < t.orders).reduce((a, t) => a + t.amount, 0),
     next: next ? { orders_to_go: next.orders - n, amount: next.amount } : null };
 }
