@@ -1,3 +1,4 @@
 test/
 server/*.db
 server/*.db-*
+private/

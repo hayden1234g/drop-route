@@ -16,9 +16,14 @@ export function openDb(file) {
       offer_pay      REAL,                   -- batch pay as offered, before tips
       started_at     INTEGER,                -- ms epoch: accepted / arrived at store
       ended_at       INTEGER,                -- ms epoch: last drop-off
-      miles          REAL,                   -- total driven, store -> last stop (from the route, or odometer)
+      miles          REAL,                   -- total driven for the trip (home -> store -> stops -> home)
+      miles_source   TEXT NOT NULL DEFAULT '',  -- 'route' (measured from stops), 'odometer' or 'manual'
       odometer_start REAL,
       odometer_end   REAL,
+      route          TEXT NOT NULL DEFAULT '[]', -- JSON: ordered stops [{label, address, lat, lon}], home first and last
+      legs           TEXT NOT NULL DEFAULT '[]', -- JSON: measured miles for each leg, same order as route
+      mpg            REAL,                   -- snapshot of settings when gas was costed, so old trips keep their numbers
+      gas_price      REAL,                   -- $/gallon used for this trip
       note           TEXT NOT NULL DEFAULT '',
       updated        INTEGER NOT NULL,       -- ms epoch, last-write-wins for sync
       deleted        INTEGER NOT NULL DEFAULT 0
@@ -37,6 +42,10 @@ export function openDb(file) {
       lon          REAL,
       store        TEXT NOT NULL DEFAULT '',
       items        INTEGER,                -- item count on the order
+      missing_items INTEGER,               -- items the store didn't have
+      dwelling     TEXT NOT NULL DEFAULT '',  -- 'house', 'apartment', 'condo', 'business'...
+      floor        INTEGER,                -- for apartments: carry-up floor
+      responsive   INTEGER,                -- did the customer answer messages? 1 yes, 0 no, NULL didn't need to ask
       pay          REAL,                   -- this order's base pay, if the app splits it out
       tip_initial  REAL,                   -- tip shown when you accepted
       tip          REAL,                   -- final tip after the customer could change it
@@ -45,6 +54,21 @@ export function openDb(file) {
       updated      INTEGER NOT NULL,
       deleted      INTEGER NOT NULL DEFAULT 0
     );
+    -- Bonus promotions, e.g. "2 orders -> $10, 3 orders -> $30 more". Progress is counted from orders.
+    CREATE TABLE IF NOT EXISTS promos (
+      id         TEXT PRIMARY KEY,
+      label      TEXT NOT NULL DEFAULT '',
+      start_date TEXT NOT NULL,              -- orders delivered on/after this count
+      end_date   TEXT,                       -- last day it counts; NULL = no deadline known
+      tiers      TEXT NOT NULL DEFAULT '[]', -- JSON [{orders: 2, amount: 10}, {orders: 3, amount: 30}], amounts are additive
+      note       TEXT NOT NULL DEFAULT '',
+      updated    INTEGER NOT NULL,
+      deleted    INTEGER NOT NULL DEFAULT 0
+    );
+
+    -- Single-user settings: home address, car mpg, default gas price.
+    CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+
     CREATE INDEX IF NOT EXISTS orders_batch   ON orders(batch_id);
     CREATE INDEX IF NOT EXISTS orders_updated ON orders(updated);
     CREATE INDEX IF NOT EXISTS batches_updated ON batches(updated);
@@ -52,11 +76,13 @@ export function openDb(file) {
   return db;
 }
 
-export const BATCH_COLS = ['id', 'date', 'store', 'offer_pay', 'started_at', 'ended_at', 'miles', 'odometer_start', 'odometer_end', 'note', 'updated', 'deleted'];
-export const ORDER_COLS = ['id', 'batch_id', 'date', 'delivered_at', 'customer', 'address', 'zip', 'lat', 'lon', 'store', 'items', 'pay', 'tip_initial', 'tip', 'tags', 'note', 'updated', 'deleted'];
+export const BATCH_COLS = ['id', 'date', 'store', 'offer_pay', 'started_at', 'ended_at', 'miles', 'miles_source', 'odometer_start', 'odometer_end', 'route', 'legs', 'mpg', 'gas_price', 'note', 'updated', 'deleted'];
+export const ORDER_COLS = ['id', 'batch_id', 'date', 'delivered_at', 'customer', 'address', 'zip', 'lat', 'lon', 'store', 'items', 'missing_items', 'dwelling', 'floor', 'responsive', 'pay', 'tip_initial', 'tip', 'tags', 'note', 'updated', 'deleted'];
+export const PROMO_COLS = ['id', 'label', 'start_date', 'end_date', 'tiers', 'note', 'updated', 'deleted'];
+const JSON_COLS = new Set(['route', 'legs', 'tiers']);
 
 const num = v => (v === '' || v == null || Number.isNaN(+v) ? null : +v);
-const NUMERIC = new Set(['offer_pay', 'started_at', 'ended_at', 'miles', 'odometer_start', 'odometer_end', 'delivered_at', 'lat', 'lon', 'items', 'pay', 'tip_initial', 'tip']);
+const NUMERIC = new Set(['offer_pay', 'started_at', 'ended_at', 'miles', 'odometer_start', 'odometer_end', 'mpg', 'gas_price', 'delivered_at', 'lat', 'lon', 'items', 'missing_items', 'floor', 'pay', 'tip_initial', 'tip']);
 
 // Normalise an incoming record to the table's columns. Unknown keys are dropped.
 export function clean(rec, cols) {
@@ -64,6 +90,9 @@ export function clean(rec, cols) {
   for (const c of cols) {
     let v = rec[c];
     if (c === 'tags') v = JSON.stringify(Array.isArray(v) ? v.map(String) : typeof v === 'string' && v ? v.split(';').map(s => s.trim()).filter(Boolean) : []);
+    else if (JSON_COLS.has(c)) v = JSON.stringify(Array.isArray(v) ? v : typeof v === 'string' && v ? JSON.parse(v) : []);
+    else if (c === 'responsive') v = v == null || v === '' ? null : v === true || v === 1 || v === '1' || v === 'yes' ? 1 : 0;
+    else if (c === 'end_date') v = v || null;
     else if (c === 'updated') v = +v || Date.now();
     else if (c === 'deleted') v = v ? 1 : 0;
     else if (NUMERIC.has(c)) v = num(v);
@@ -72,7 +101,7 @@ export function clean(rec, cols) {
     out[c] = v;
   }
   if (!out.id) throw new Error('record is missing id');
-  if (!out.date) out.date = new Date().toISOString().slice(0, 10);
+  if ('date' in out && !out.date) out.date = new Date().toISOString().slice(0, 10);
   return out;
 }
 
@@ -84,4 +113,18 @@ export function upsert(db, table, cols, rec) {
     ON CONFLICT(id) DO UPDATE SET ${set} WHERE excluded.updated >= ${table}.updated`).run(rec).changes;
 }
 
-export const parseOrder = r => r && { ...r, tags: JSON.parse(r.tags || '[]'), deleted: !!r.deleted };
+// Rows out of SQLite -> plain JSON for the phone.
+export const parseRow = r => {
+  if (!r) return r;
+  const o = { ...r, deleted: !!r.deleted };
+  for (const k of ['tags', ...JSON_COLS]) if (k in o) o[k] = JSON.parse(o[k] || '[]');
+  if ('responsive' in o && o.responsive != null) o.responsive = !!o.responsive;
+  return o;
+};
+
+export const getSettings = db => Object.fromEntries(db.prepare('SELECT key, value FROM settings').all().map(r => [r.key, JSON.parse(r.value)]));
+export function putSettings(db, obj) {
+  const st = db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
+  for (const [k, v] of Object.entries(obj)) if (['home', 'mpg', 'gas_price'].includes(k)) st.run(k, JSON.stringify(v));
+  return getSettings(db);
+}

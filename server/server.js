@@ -1,7 +1,9 @@
-// Drop Route backend: stores batches and orders, syncs with the phone, and reports earnings.
-// No dependencies: node:http + node:sqlite. Run:  DR_TOKEN=some-long-secret node server/server.js
+// Drop Route backend: stores batches, orders and bonus promos, syncs with the phone, measures trip
+// miles, and reports earnings after gas.
+// No dependencies: node:http + node:sqlite. Run:  DR_TOKEN=some-long-secret node server.js
 import { createServer } from 'node:http';
-import { openDb, clean, upsert, parseOrder, BATCH_COLS, ORDER_COLS } from './db.js';
+import { openDb, clean, upsert, parseRow, getSettings, putSettings, BATCH_COLS, ORDER_COLS, PROMO_COLS } from './db.js';
+import { measureRoute } from './route.js';
 
 const PORT = +process.env.PORT || 8787;
 const TOKEN = process.env.DR_TOKEN;
@@ -9,34 +11,56 @@ const ORIGIN = process.env.DR_ORIGIN || 'https://hayden1234g.github.io';
 if (!TOKEN) { console.error('Set DR_TOKEN to a long random secret (the phone sends it as a Bearer token).'); process.exit(1); }
 
 const db = openDb(process.env.DR_DB || new URL('./drop-route.db', import.meta.url).pathname);
+const TABLES = { batches: BATCH_COLS, orders: ORDER_COLS, promos: PROMO_COLS };
 
-// ---- earnings summary -------------------------------------------------------
-// Totals per batch first (miles and time belong to the batch), then rolled up.
-function stats(db, from = '0000-00-00', to = '9999-99-99') {
+// ---- money ------------------------------------------------------------------
+const tripMiles = b => b.miles ?? (b.odometer_end != null && b.odometer_start != null ? b.odometer_end - b.odometer_start : null);
+// Gas for a trip = miles / mpg x $/gallon. Uses the trip's own mpg and price if set, else today's settings.
+function gasCost(b, s) {
+  const miles = tripMiles(b), mpg = b.mpg ?? s.mpg, price = b.gas_price ?? s.gas_price;
+  return miles != null && mpg && price ? +(miles / mpg * price).toFixed(2) : null;
+}
+
+// How far along each promo is. Tiers are additive: 2 orders -> $10, then 3 orders -> $30 more.
+function promoProgress(p) {
+  const tiers = JSON.parse(p.tiers || '[]').sort((a, b) => a.orders - b.orders);
+  const { n } = db.prepare(`SELECT COUNT(*) AS n FROM orders WHERE deleted = 0 AND date >= ? AND date <= ?`).get(p.start_date, p.end_date || '9999-99-99');
+  const earned = tiers.filter(t => n >= t.orders), next = tiers.find(t => n < t.orders);
+  return { id: p.id, label: p.label, start_date: p.start_date, end_date: p.end_date, orders: n,
+    earned: earned.reduce((a, t) => a + t.amount, 0), still_available: tiers.filter(t => n < t.orders).reduce((a, t) => a + t.amount, 0),
+    next: next ? { orders_to_go: next.orders - n, amount: next.amount } : null };
+}
+
+function stats(from = '0000-00-00', to = '9999-99-99') {
+  const s = getSettings(db);
   const batches = db.prepare(`
-    SELECT b.*, COUNT(o.id) AS n_orders, SUM(o.items) AS items,
-           SUM(o.pay) AS order_pay, SUM(o.tip) AS tips, SUM(o.tip - o.tip_initial) AS tip_change
+    SELECT b.*, COUNT(o.id) AS n_orders, SUM(o.items) AS items, SUM(o.pay) AS order_pay,
+           SUM(o.tip) AS tips, SUM(o.tip - o.tip_initial) AS tip_change, SUM(o.tip IS NULL) AS tips_pending
     FROM batches b LEFT JOIN orders o ON o.batch_id = b.id AND o.deleted = 0
     WHERE b.deleted = 0 AND b.date BETWEEN ? AND ?
     GROUP BY b.id ORDER BY b.date, b.started_at`).all(from, to);
   const loose = db.prepare(`SELECT COUNT(*) AS n, SUM(tip) AS tips, SUM(pay) AS pay FROM orders
     WHERE deleted = 0 AND batch_id IS NULL AND date BETWEEN ? AND ?`).get(from, to);
 
-  const t = { batches: batches.length, orders: loose.n, items: 0, pay: loose.pay || 0, tips: loose.tips || 0, miles: 0, hours: 0 };
+  const t = { batches: batches.length, orders: loose.n, items: 0, pay: loose.pay || 0, tips: loose.tips || 0, tips_pending: 0, miles: 0, hours: 0, gas: 0 };
   const rows = batches.map(b => {
-    // Prefer the batch's offer pay; fall back to the sum of per-order pay.
-    const pay = b.offer_pay ?? b.order_pay ?? 0, tips = b.tips || 0;
-    const miles = b.miles ?? (b.odometer_end != null && b.odometer_start != null ? b.odometer_end - b.odometer_start : null);
+    const pay = b.offer_pay ?? b.order_pay ?? 0, tips = b.tips || 0, miles = tripMiles(b), gas = gasCost(b, s);
     const hours = b.started_at && b.ended_at ? (b.ended_at - b.started_at) / 36e5 : null;
-    t.orders += b.n_orders; t.items += b.items || 0; t.pay += pay; t.tips += tips; t.miles += miles || 0; t.hours += hours || 0;
-    const gross = pay + tips;
-    return { id: b.id, date: b.date, store: b.store, orders: b.n_orders, items: b.items, pay, tips, gross, miles, hours,
-      per_hour: hours ? gross / hours : null, per_mile: miles ? gross / miles : null,
-      tip_change: b.tip_change };
+    t.orders += b.n_orders; t.items += b.items || 0; t.pay += pay; t.tips += tips; t.tips_pending += b.tips_pending || 0;
+    t.miles += miles || 0; t.hours += hours || 0; t.gas += gas || 0;
+    const gross = pay + tips, net = gas != null ? gross - gas : null;
+    return { id: b.id, date: b.date, store: b.store, orders: b.n_orders, items: b.items, pay, tips, tips_pending: b.tips_pending, gross,
+      miles, legs: JSON.parse(b.legs || '[]'), gas, net, hours,
+      per_hour: hours ? (net ?? gross) / hours : null, per_mile: miles ? gross / miles : null, tip_change: b.tip_change };
   });
-  const gross = t.pay + t.tips;
-  return { from, to, totals: { ...t, gross, per_hour: t.hours ? gross / t.hours : null, per_mile: t.miles ? gross / t.miles : null,
-    per_order: t.orders ? gross / t.orders : null }, batches: rows };
+  // Promo money is counted on the day of the order that unlocked each tier would be more exact;
+  // for now a promo counts in full if it started inside the range.
+  const promos = db.prepare(`SELECT * FROM promos WHERE deleted = 0 AND start_date BETWEEN ? AND ?`).all(from, to).map(promoProgress);
+  const bonus = promos.reduce((a, p) => a + p.earned, 0);
+  const gross = t.pay + t.tips + bonus, net = gross - t.gas;
+  return { from, to, settings: s, totals: { ...t, bonus, gross, net,
+      per_hour: t.hours ? net / t.hours : null, per_mile: t.miles ? gross / t.miles : null, per_order: t.orders ? gross / t.orders : null },
+    batches: rows, promos };
 }
 
 // ---- http -------------------------------------------------------------------
@@ -49,32 +73,55 @@ const readJson = req => new Promise((ok, bad) => {
   let s = ''; req.on('data', c => { s += c; if (s.length > 5e6) req.destroy(); });
   req.on('end', () => { try { ok(s ? JSON.parse(s) : {}); } catch { bad(new Error('body is not JSON')); } }); req.on('error', bad);
 });
+const range = q => [q.get('from') || '0000-00-00', q.get('to') || '9999-99-99'];
 
 const routes = {
   'GET /health': () => ({ ok: true }),
 
   // Phone -> server and server -> phone in one call.
-  // Body: { since: <ms>, batches: [...], orders: [...] }  (deletes are records with deleted: true)
+  // Body: { since: <ms>, batches: [...], orders: [...], promos: [...] }  (deletes are records with deleted: true)
   // Reply: everything changed on the server after `since`, plus the new cursor.
   'POST /sync': async req => {
     const body = await readJson(req), now = Date.now();
     let written = 0;
     db.exec('BEGIN');
     try {
-      for (const b of body.batches || []) written += upsert(db, 'batches', BATCH_COLS, clean(b, BATCH_COLS));
-      for (const o of body.orders || []) written += upsert(db, 'orders', ORDER_COLS, clean(o, ORDER_COLS));
+      for (const [table, cols] of Object.entries(TABLES)) for (const r of body[table] || []) written += upsert(db, table, cols, clean(r, cols));
       db.exec('COMMIT');
     } catch (e) { db.exec('ROLLBACK'); throw e; }
-    const since = +body.since || 0;
-    return { ok: true, written, cursor: now,
-      batches: db.prepare('SELECT * FROM batches WHERE updated > ?').all(since).map(b => ({ ...b, deleted: !!b.deleted })),
-      orders: db.prepare('SELECT * FROM orders WHERE updated > ?').all(since).map(parseOrder) };
+    const since = +body.since || 0, out = { ok: true, written, cursor: now };
+    for (const table of Object.keys(TABLES)) out[table] = db.prepare(`SELECT * FROM ${table} WHERE updated > ?`).all(since).map(parseRow);
+    return out;
   },
 
-  'GET /orders': (req, q) => ({ ok: true, orders: db.prepare(`SELECT * FROM orders WHERE deleted = 0 AND date BETWEEN ? AND ? ORDER BY date, delivered_at`)
-    .all(q.get('from') || '0000-00-00', q.get('to') || '9999-99-99').map(parseOrder) }),
+  // { home: "address", mpg: 28, gas_price: 2.79 }  (any subset)
+  'GET /settings': () => ({ ok: true, settings: getSettings(db) }),
+  'POST /settings': async req => ({ ok: true, settings: putSettings(db, await readJson(req)) }),
 
-  'GET /stats': (req, q) => ({ ok: true, ...stats(db, q.get('from') || undefined, q.get('to') || undefined) }),
+  // Measure a trip: home -> store -> each order in delivery order -> home.
+  // Body: { id, store_address? }  Uses the batch's orders (by delivered_at) and the home address in settings.
+  // Or pass { id, route: [{label, address}, ...] } to give the stops yourself.
+  'POST /measure': async req => {
+    const { id, store_address, route } = await readJson(req), s = getSettings(db);
+    const b = db.prepare('SELECT * FROM batches WHERE id = ?').get(id);
+    if (!b) throw new Error(`no batch ${id}`);
+    let stops = route;
+    if (!stops) {
+      if (!s.home) throw new Error('set your home address first: POST /settings {"home": "..."}');
+      const orders = db.prepare('SELECT customer, address, lat, lon FROM orders WHERE batch_id = ? AND deleted = 0 ORDER BY delivered_at, rowid').all(id);
+      stops = [{ label: 'Home', address: s.home }, { label: b.store || 'Store', address: store_address || b.store },
+        ...orders.map((o, i) => ({ label: o.customer || `Order ${i + 1}`, address: o.address, lat: o.lat, lon: o.lon })), { label: 'Home', address: s.home }];
+    }
+    const m = await measureRoute(stops);
+    db.prepare(`UPDATE batches SET route = ?, legs = ?, miles = ?, miles_source = 'route', mpg = COALESCE(mpg, ?), gas_price = COALESCE(gas_price, ?), updated = ? WHERE id = ?`)
+      .run(JSON.stringify(m.route), JSON.stringify(m.legs), m.miles, s.mpg ?? null, s.gas_price ?? null, Date.now(), id);
+    const nb = db.prepare('SELECT * FROM batches WHERE id = ?').get(id);
+    return { ok: true, miles: m.miles, legs: m.legs, gas: gasCost(nb, s) };
+  },
+
+  'GET /orders': (req, q) => ({ ok: true, orders: db.prepare(`SELECT * FROM orders WHERE deleted = 0 AND date BETWEEN ? AND ? ORDER BY date, delivered_at`).all(...range(q)).map(parseRow) }),
+  'GET /promos': () => ({ ok: true, promos: db.prepare('SELECT * FROM promos WHERE deleted = 0 ORDER BY start_date').all().map(promoProgress) }),
+  'GET /stats': (req, q) => ({ ok: true, ...stats(...range(q)) }),
 };
 
 createServer(async (req, res) => {

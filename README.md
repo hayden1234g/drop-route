@@ -15,12 +15,15 @@ Single static `index.html`, with no backend. Local preview: launch.json entry `d
 
 ## Backend (optional, work in progress)
 
-`server/` is a small Node server (Node 22.13+, no dependencies) that stores batches and orders in SQLite and reports earnings. The page doesn't use it yet.
+`server/` is a small Node server (Node 22.13+, no dependencies) that stores batches, orders (items, missing items, house/apartment and floor, whether the customer replied) and bonus promos in SQLite and reports earnings. The page doesn't use it yet.
 
 ```
 cd server && DR_TOKEN=<long random secret> npm start     # :8787, db at server/drop-route.db
 ```
 
 - `POST /sync` `{since, batches, orders}`: upserts (newer `updated` wins, deletes are `deleted: true`), returns everything changed since `since`.
-- `GET /stats?from=YYYY-MM-DD&to=…`: pay, tips, miles, hours, $/hour, $/mile per batch and in total.
+- `POST /settings` `{home, mpg, gas_price}`: home address and car numbers used for trip miles and gas.
+- `POST /measure` `{id, store_address}`: measures home → store → each order (in delivery order) → home with OpenStreetMap/OSRM, saves miles per leg and the gas cost (miles ÷ mpg × $/gal).
+- `GET /stats?from=YYYY-MM-DD&to=…`: pay, tips (and how many are still pending), promo bonuses, miles, gas, net, $/hour, $/mile per batch and in total.
+- `GET /promos`: bonus progress, e.g. "1 more order for $30". Tiers are additive.
 - `GET /orders?from&to`, `GET /health`. All but `/health` need `Authorization: Bearer <DR_TOKEN>`.
