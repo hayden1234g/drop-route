@@ -6,6 +6,7 @@ import { randomBytes } from 'node:crypto';
 import { openDb, clean, upsert, parseRow, getSettings, putSettings, BATCH_COLS, ORDER_COLS, PROMO_COLS } from './db.js';
 import { measureRoute } from './route.js';
 import { makeMirror, snapshot, scriptText } from './sheets.js';
+import { makePdPush } from './pd.js';
 
 const PORT = +process.env.PORT || 8787;
 const TOKEN = process.env.DR_TOKEN;
@@ -76,6 +77,10 @@ function stats(from = '0000-00-00', to = '9999-99-99') {
 const publicSettings = () => { const s = getSettings(db); delete s.sheet_key; return s; };
 const mirror = makeMirror({ getUrl: () => getSettings(db).sheet_url, key: SHEET_KEY, build: () => snapshot(db, getSettings(db), promoProgress) });
 
+// ---- Productive Day (gig card fills itself in) -----------------------------------
+const pd = makePdPush({ db, url: process.env.PD_URL, dayTotals: d => stats(d, d).totals });
+const changed = () => { mirror.poke(); pd.poke(); };
+
 // ---- trip miles -----------------------------------------------------------------
 // home -> store -> each order in delivery order -> home, measured with OpenStreetMap/OSRM.
 async function measureBatch(id, route) {
@@ -95,7 +100,7 @@ async function measureBatch(id, route) {
   // Customer names and addresses stay out of the saved route labels; coordinates stay so it can be re-measured.
   db.prepare(`UPDATE batches SET route = ?, legs = ?, miles = ?, miles_source = 'route', mpg = COALESCE(mpg, ?), gas_price = COALESCE(gas_price, ?), updated = ? WHERE id = ?`)
     .run(JSON.stringify(m.route.map(r => ({ label: r.label, lat: r.lat, lon: r.lon }))), JSON.stringify(m.legs), m.miles, s.mpg ?? null, s.gas_price ?? null, Date.now(), id);
-  mirror.poke();
+  changed();
   const nb = db.prepare('SELECT * FROM batches WHERE id = ?').get(id);
   return { ok: true, miles: m.miles, legs: m.legs, gas: gasCost(nb, s) };
 }
@@ -139,7 +144,7 @@ const routes = {
       }
       db.exec('COMMIT');
     } catch (e) { db.exec('ROLLBACK'); throw e; }
-    if (written) mirror.poke();
+    if (written) changed();
     for (const id of body.measure || []) measureLater(String(id));
     const since = +body.since || 0, out = { ok: true, written, cursor: now };
     for (const table of Object.keys(TABLES)) out[table] = db.prepare(`SELECT * FROM ${table} WHERE updated > ?`).all(since).map(parseRow);
@@ -148,7 +153,7 @@ const routes = {
 
   // { home: "address", mpg: 28, gas_price: 2.79 }  (any subset)
   'GET /settings': () => ({ ok: true, settings: publicSettings() }),
-  'POST /settings': async req => { putSettings(db, await readJson(req)); mirror.poke(); return { ok: true, settings: publicSettings() }; },
+  'POST /settings': async req => { putSettings(db, await readJson(req)); changed(); return { ok: true, settings: publicSettings() }; },
 
   // Measure a trip: home -> store -> each order in delivery order -> home.
   // Body: { id, store_address? }  Uses the batch's orders (by delivered_at) and the home address in settings.
@@ -160,6 +165,10 @@ const routes = {
   'GET /sheet/script': () => scriptText(SHEET_KEY),
   'GET /sheet/status': () => ({ ok: true, url_set: !!getSettings(db).sheet_url, ...mirror.state }),
   'POST /sheet/push': async () => { await mirror.pushNow(); return { ok: !mirror.state.last_error, ...mirror.state }; },
+
+  // Productive Day link: whether it's on and when it last sent; POST pushes now.
+  'GET /pd/status': () => ({ ok: true, ...pd.state }),
+  'POST /pd/push': async () => { await pd.pushNow(); return { ok: !pd.state.last_error, ...pd.state }; },
 
   'GET /orders': (req, q) => ({ ok: true, orders: db.prepare(`SELECT * FROM orders WHERE deleted = 0 AND date BETWEEN ? AND ? ORDER BY date, delivered_at`).all(...range(q)).map(parseRow) }),
   'GET /promos': () => ({ ok: true, promos: db.prepare('SELECT * FROM promos WHERE deleted = 0 ORDER BY start_date').all().map(promoProgress) }),
@@ -174,4 +183,4 @@ createServer(async (req, res) => {
   if (url.pathname !== '/health' && req.headers.authorization !== `Bearer ${TOKEN}`) return reply(401, { ok: false, error: 'bad token' });
   try { reply(200, await route(req, url.searchParams)); }
   catch (e) { reply(400, { ok: false, error: e.message }); }
-}).listen(PORT, () => console.log(`drop-route backend on :${PORT}`));
+}).listen(PORT, () => { console.log(`drop-route backend on :${PORT}`); pd.poke(); });

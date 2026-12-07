@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Deploy the Drop Route backend to corral-pi: container drop-route on :4820, data in volume drop_route_data.
+# Normally the Pi runs this through pi-deployer (see README); this script is the older manual way.
 # DR_TOKEN is generated on the Pi the first time and kept in ~/drop-route.env there (never in git).
 set -euo pipefail
 cd "$(dirname "$0")"

@@ -1,0 +1,41 @@
+# Checks the backend on every pull request and on main. When main passes, the commit is copied
+# to the `deploy` branch; the deployer on corral-pi watches that branch and rebuilds the backend.
+# GitHub Pages (the phone page) is not affected by the deploy branch.
+name: checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: for f in server/*.js; do node --check "$f"; done
+      - name: Smoke test (starts the server, checks /health and that a wrong token is refused)
+        run: |
+          cd server
+          DR_TOKEN=ci-token DR_DB=/tmp/ci.db PORT=8799 node server.js &
+          for i in $(seq 1 20); do curl -fsS http://127.0.0.1:8799/health && break; sleep 0.5; done
+          curl -fsS http://127.0.0.1:8799/health
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8799/stats)" = 401
+      - name: Docker image builds
+        run: docker build -q -t drop-route-ci .
+
+      - name: Release to the Pi (deploy branch)
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        run: git push --force origin HEAD:refs/heads/deploy
