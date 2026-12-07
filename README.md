@@ -21,14 +21,17 @@ Single static `index.html`, with no backend. Local preview: launch.json entry `d
 
 After every change the server pushes a full copy to a Google Sheet through an Apps Script web app (one-way). The script (`GET /sheet/script`, or "Copy sheet script" in the app) owns the Tips, Trips, Promos and Settings tabs and rewrites them each push; it builds a Summary tab of formulas once and never touches other tabs. Trips' miles/gas/net/$ per hour/$ per mile are formulas.
 
+Productive Day: when `PD_URL` is set (on the Pi, set by the deployer), the server also writes each day's gig money to Productive Day a few seconds after a change: `gross` = that day's pay + tips, and `hours` when a trip was measured. It covers the last 60 days, sends only days that changed, and clears a day whose orders were all deleted. Expenses in Productive Day are left alone. `GET /pd/status`, `POST /pd/push`.
+
 ```
 cd server && DR_TOKEN=<long random secret> npm start     # :8787, db at server/drop-route.db
-PI=user@host bash server/deploy.sh                       # Docker on the Pi, :4820
 ```
+
+On the Pi it runs through pi-deployer like the other apps: CI checks every pull request, and when `main` passes it copies the commit to the `deploy` branch, which the deployer builds from the root `Dockerfile` (container port 8000, published on :4820, data in the `drop_route_data` volume, `DR_TOKEN` from `/config/env/drop-route.env`). `server/deploy.sh` is the older manual way and still works.
 
 - `POST /sync` `{since, orders, batches, promos, measure}`: upserts (newer `updated` wins, deletes are `deleted: true`, fields left out keep their stored value), measures listed trips in the background, returns everything changed since `since`.
 - `GET|POST /settings` `{home, home_lat, home_lon, mpg, gas_price, gas_price_date, sheet_url}`.
 - `POST /measure` `{id}`: measure a trip now. `GET /stats?from&to`, `GET /promos`, `GET /orders`.
-- `GET /sheet/script`, `GET /sheet/status`, `POST /sheet/push`. All but `/health` need `Authorization: Bearer <DR_TOKEN>`.
+- `GET /sheet/script`, `GET /sheet/status`, `POST /sheet/push`, `GET /pd/status`, `POST /pd/push`. All but `/health` need `Authorization: Bearer <DR_TOKEN>`.
 
 Real data (customers, home address) never goes in this public repo; `private/` is gitignored.
