@@ -122,6 +122,12 @@ details summary { cursor: pointer; color: var(--dim); font-size: 13px; }
 .num-icon.s { background: var(--blue); }
 .num-icon.late { background: #b8860b; }
 .leaflet-container { font: 13px system-ui; }
+.zlabel { background: none; border: none; box-shadow: none; padding: 0; color: #e8eaef; font: 700 11px system-ui; text-shadow: 0 0 3px #000, 0 0 3px #000; }
+.zlabel::before { display: none; }
+.zones-far .zlabel { display: none; }
+#zoneOut { margin-top: 8px; }
+#zoneOut .zname { font-weight: 700; font-size: 16px; }
+.zchip { color: var(--dim); }
 @media (max-width: 520px) {
   .stop .sub { grid-template-columns: 1fr 1fr; }
   header h1 { font-size: 16px; }
@@ -179,6 +185,10 @@ details summary { cursor: pointer; color: var(--dim); font-size: 13px; }
     <label class="muted"><input type="checkbox" id="allowEarly"> Allow drop-offs before the window opens</label>
     <label class="muted"><input type="checkbox" id="returnStore"> Return to store</label>
   </div>
+  <div class="row" style="margin-top:8px">
+    <div style="flex:1 1 220px"><label class="f">Finish near (Shipt zone)</label>
+      <select id="endZone"><option value="">Wherever the last drop is</option></select></div>
+  </div>
   <div class="row" style="margin-top:12px">
     <button class="primary grow" id="go">Find fastest route</button>
     <button id="refresh" title="Re-plan the remaining stops from where you are now, with fresh traffic">↻ Re-plan from here</button>
@@ -187,6 +197,11 @@ details summary { cursor: pointer; color: var(--dim); font-size: 13px; }
     <label class="muted"><input type="checkbox" id="autoRefresh"> Re-check traffic every 5 min</label>
   </div>
   <div id="routeStatus" class="muted" style="margin-top:8px"></div>
+  <div class="row" style="margin-top:10px">
+    <label class="muted"><input type="checkbox" id="showZones"> Show Shipt zones</label>
+    <button class="sm" id="nearZone" style="margin-left:auto">📍 Nearest zone to me</button>
+  </div>
+  <div id="zoneOut"></div>
   <div id="map"></div>
   <div id="summary"></div>
   <div id="itin"></div>
@@ -283,7 +298,7 @@ const LS = {
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
 };
 const DEFAULT_TAGS = ['Left a note', 'Replaced item', 'Out of stock / refund', 'Tip was a %', 'Always does 20%', 'Raised tip after', 'Lowered tip after', 'Late', 'Heavy order', 'Bad weather'];
-const settings = Object.assign({ token: '', store: null, service: 4, allowEarly: true, returnStore: false, navApp: 'google', sheetUrl: '', sheetKey: '', apiUrl: '', apiToken: '', tags: DEFAULT_TAGS.slice() }, LS.get('dr.settings', {}));
+const settings = Object.assign({ token: '', store: null, service: 4, allowEarly: true, returnStore: false, navApp: 'google', sheetUrl: '', sheetKey: '', apiUrl: '', apiToken: '', showZones: true, endZone: '', tags: DEFAULT_TAGS.slice() }, LS.get('dr.settings', {}));
 let sess = LS.get('dr.session', null);
 if (!sess || Date.now() - (sess.savedAt || 0) > 14 * 3600e3) sess = { stops: [], nextId: 1 };
 let stops = sess.stops;
@@ -692,6 +707,163 @@ function solve(M, ctx, n) {
   return { ...best, order };
 }
 
+// ---------- Shipt zones ----------
+// Zone centers from the owner's "Shipt Zones Map" (Austin area). Shipt doesn't publish zone borders, so each zone
+// is drawn the same way that map draws it: the area closer to its center than to any other center, capped at
+// ZONE_R (~8.8 mi) from its center. Borders are estimates; the Shipt app has the final word.
+const ZONES = [
+  ['The Domain', 30.392, -97.735, 'Domain', ['Target Arboretum', 'Randalls Mesa Dr', 'Total Wine Research', "Spec's Arbor Walk", 'PetSmart, Michaels, Sephora']],
+  ['Brentwood / Highland', 30.34, -97.722, 'Brentwood', ['Central Market N Lamar', "Spec's Highland", 'CVS Burnet Rd', 'Walgreens N Lamar, Burnet']],
+  ['Central Austin', 30.298, -97.737, 'Central', ['H-E-B Hancock (41st St)', 'Target UT Campus', 'Petco 41st St', 'CVS Guadalupe']],
+  ['Mueller', 30.305, -97.69, 'Mueller', ['Target Austin East (N I-35)', 'H-E-B Mueller', 'H-E-B Ed Bluestein', 'Sprouts, Total Wine, PetSmart']],
+  ['Downtown / East Austin', 30.262, -97.727, 'Downtown', ['Target Saltillo (small store, garage parking)', 'H-E-B E 7th St', 'Office Depot W 5th', 'CVS Congress']],
+  ['North Lamar / Tech Ridge', 30.38, -97.68, 'N Lamar', ['Target Austin North (8601 Research)', 'H-E-B Tech Ridge', 'H-E-B Lamar & Rundberg', "Lowe's NE Austin"]],
+  ['Northwest Hills / North Shoal Creek', 30.355, -97.757, 'NW Hills'],
+  ['McNeil', 30.44, -97.725, 'McNeil'],
+  ['Anderson Mill', 30.445, -97.8, 'Anderson Mill'],
+  ['Lakeline', 30.477, -97.79, 'Lakeline', ['Target Walden Park', 'H-E-B Lakeline', "Lowe's NW Austin", "Michaels, Petco, Spec's"]],
+  ['Four Points', 30.405, -97.852, 'Four Points', ['Target Four Points', 'H-E-B Four Points', 'Randalls 620']],
+  ['Cedar Park', 30.512, -97.82, 'Cedar Park'],
+  ['Leander', 30.578, -97.853, 'Leander'],
+  ['Round Rock South', 30.49, -97.675, 'RR South'],
+  ['Round Rock North', 30.54, -97.69, 'RR North'],
+  ['Georgetown', 30.633, -97.678, 'Georgetown', ['Target Georgetown', 'H-E-B Williams Dr, W University', 'Sprouts, Randalls']],
+  ['Hutto', 30.545, -97.546, 'Hutto'],
+  ['Taylor', 30.57, -97.41, 'Taylor'],
+  ['Pflugerville', 30.44, -97.622, 'Pflugerville'],
+  ['Pflugerville North', 30.482, -97.6, 'Pf North'],
+  ['Elgin', 30.35, -97.37, 'Elgin'],
+  ['Bastrop', 30.11, -97.315, 'Bastrop'],
+  ['Riverside', 30.234, -97.715, 'Riverside'],
+  ['South Congress', 30.242, -97.752, 'SoCo'],
+  ['South Austin', 30.232, -97.79, 'S Austin', ['Target South Austin (Ben White)', 'H-E-B S Congress', 'Central Market Westgate', 'Randalls W Ben White']],
+  ['Sunset Valley', 30.222, -97.824, 'Sunset Valley'],
+  ['Village at Westlake', 30.29, -97.826, 'Westlake'],
+  ['Oak Hill', 30.235, -97.876, 'Oak Hill'],
+  ['Circle C Ranch', 30.19, -97.88, 'Circle C'],
+  ['Southpark Meadows', 30.165, -97.79, 'Southpark', ['Target Southpark Meadows', 'Randalls Brodie Ln', "Spec's, PetSmart"]],
+  ['Sandahl / Slaughter South', 30.165, -97.74, 'Slaughter S'],
+  ['Bee Cave', 30.31, -97.945, 'Bee Cave'],
+  ['Lakeway', 30.35, -97.975, 'Lakeway', ['H-E-B Lakeway', 'Randalls 620 S', 'CVS 620 S']],
+  ['Buda', 30.085, -97.84, 'Buda'],
+  ['Kyle', 29.99, -97.877, 'Kyle'],
+  ['San Marcos', 29.883, -97.94, 'San Marcos'],
+  ['Lockhart', 29.885, -97.67, 'Lockhart'],
+  ['Wimberley', 29.997, -98.098, 'Wimberley'],
+  ['Dripping Springs', 30.19, -98.087, 'Dripping Spr.'],
+].map(([name, lat, lon, short, stores]) => ({ name, lat, lon, short, stores: stores || [] }));
+// Flat local projection: x = east (scaled to latitude degrees), y = north, both in degrees of latitude (~69 mi each).
+const ZLON0 = -97.75, ZCS = Math.cos(30.3 * Math.PI / 180), ZONE_R = 0.128, ZMI = 69.05;
+const ZBOX = [-0.45, 29.75, 0.45, 30.75];   // [xmin, ymin, xmax, ymax] the zones are drawn within
+const zp = (lat, lon) => [(lon - ZLON0) * ZCS, lat];
+const zll = ([x, y]) => [y, x / ZCS + ZLON0];
+const ZPAL = ['#f6c48b', '#a8d8a0', '#f2a6b5', '#9ec5ea', '#e8d27a', '#c6a9e3', '#8fd3c8', '#f3b07c', '#b9d98a', '#e9a9d6', '#a7c0f2', '#d9c49b'];
+// keep the side of the line a*x + b*y = c where a*x + b*y <= c
+function zClip(poly, a, b, c) {
+  const out = [], inside = p => a * p[0] + b * p[1] <= c + 1e-12;
+  for (let k = 0; k < poly.length; k++) {
+    const P = poly[k], Q = poly[(k + 1) % poly.length], pi = inside(P), qi = inside(Q);
+    if (pi) out.push(P);
+    if (pi !== qi) { const fp = a * P[0] + b * P[1] - c, fq = a * Q[0] + b * Q[1] - c, t = fp / (fp - fq); out.push([P[0] + t * (Q[0] - P[0]), P[1] + t * (Q[1] - P[1])]); }
+  }
+  return out;
+}
+const ZPTS = ZONES.map(z => zp(z.lat, z.lon));
+const ZCELLS = ZPTS.map((p, i) => {
+  let poly = Array.from({ length: 72 }, (_, k) => [p[0] + ZONE_R * Math.cos(k * Math.PI / 36), p[1] + ZONE_R * Math.sin(k * Math.PI / 36)]);
+  poly = zClip(poly, -1, 0, -ZBOX[0]); poly = zClip(poly, 1, 0, ZBOX[2]); poly = zClip(poly, 0, -1, -ZBOX[1]); poly = zClip(poly, 0, 1, ZBOX[3]);
+  ZPTS.forEach((q, j) => { if (j !== i && poly.length) poly = zClip(poly, q[0] - p[0], q[1] - p[1], (q[0] ** 2 + q[1] ** 2 - p[0] ** 2 - p[1] ** 2) / 2); });
+  return poly;
+});
+// colour zones so neighbours differ (neighbours share a border line)
+const ZCOL = [];
+ZCELLS.forEach((poly, i) => {
+  const p = ZPTS[i], used = new Set();
+  ZPTS.forEach((q, j) => {
+    if (j === i || ZCOL[j] == null) return;
+    const a = q[0] - p[0], b = q[1] - p[1], c = (q[0] ** 2 + q[1] ** 2 - p[0] ** 2 - p[1] ** 2) / 2;
+    if (poly.filter(v => Math.abs(a * v[0] + b * v[1] - c) < 1e-9).length >= 2) used.add(ZCOL[j]);
+  });
+  let c = 0; while (used.has(c)) c++; ZCOL[i] = c;
+});
+const zoneColor = i => ZPAL[ZCOL[i] % ZPAL.length];
+// index of the zone a spot is in, or -1 outside every mapped zone
+function zoneAt(lat, lon) {
+  if (lat == null || lon == null) return -1;
+  const p = zp(lat, lon);
+  if (p[0] < ZBOX[0] || p[0] > ZBOX[2] || p[1] < ZBOX[1] || p[1] > ZBOX[3]) return -1;
+  let bi = -1, bd = Infinity;
+  ZPTS.forEach((q, i) => { const d = (q[0] - p[0]) ** 2 + (q[1] - p[1]) ** 2; if (d < bd) { bd = d; bi = i; } });
+  return Math.sqrt(bd) <= ZONE_R ? bi : -1;
+}
+const storeZoneNote = () => { const z = zoneOf(settings.store); return z ? ` · ${z.name} zone` : ''; };
+const zoneOf = s => { const i = s ? zoneAt(s.lat, s.lon) : -1; return i < 0 ? null : ZONES[i]; };
+const DIRS8 = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+const zDir = (p, q) => DIRS8[Math.round((((Math.atan2(q[0] - p[0], q[1] - p[1]) * 180 / Math.PI) + 360) % 360) / 45) % 8];
+// zones ranked by straight-line distance to their nearest edge (0 for the zone you're in)
+function nearestZones(lat, lon, k = 4) {
+  const p = zp(lat, lon), here = zoneAt(lat, lon);
+  return ZCELLS.map((poly, i) => {
+    if (i === here) return { i, mi: 0, dir: '' };
+    let best = Infinity, bp = null;
+    for (let m = 0; m < poly.length; m++) {
+      const A = poly[m], B = poly[(m + 1) % poly.length], dx = B[0] - A[0], dy = B[1] - A[1];
+      const t = Math.max(0, Math.min(1, ((p[0] - A[0]) * dx + (p[1] - A[1]) * dy) / (dx * dx + dy * dy || 1)));
+      const c = [A[0] + t * dx, A[1] + t * dy], d = Math.hypot(p[0] - c[0], p[1] - c[1]);
+      if (d < best) { best = d; bp = c; }
+    }
+    return { i, mi: best * ZMI, dir: zDir(p, bp) };
+  }).sort((a, b) => a.mi - b.mi).slice(0, k);
+}
+const fmtZMi = d => (d < 10 ? d.toFixed(1) : d.toFixed(0)) + ' mi';
+
+let zoneLayer = null, zoneSel = null, youLayer = null;
+function addZones() {
+  if (!map) return;
+  if (!map.getPane('zones')) { map.createPane('zones').style.zIndex = 350; }
+  if (!zoneLayer) {
+    zoneLayer = L.layerGroup();
+    ZONES.forEach((z, i) => {
+      if (ZCELLS[i].length < 3) return;
+      const c = zoneColor(i);
+      L.polygon(ZCELLS[i].map(zll), { pane: 'zones', color: c, weight: 1, opacity: .7, fillColor: c, fillOpacity: .13 })
+        .bindPopup(`<b>${esc(z.name)}</b>${z.stores.length ? '<br>' + z.stores.map(esc).join('<br>') : ''}`).addTo(zoneLayer);
+      L.tooltip({ permanent: true, direction: 'center', className: 'zlabel', pane: 'zones' }).setLatLng([z.lat, z.lon]).setContent(esc(z.short)).addTo(zoneLayer);
+    });
+    const lbl = () => map.getContainer().classList.toggle('zones-far', map.getZoom() < 11);
+    map.on('zoomend', lbl); lbl();
+  }
+  if (settings.showZones !== false) zoneLayer.addTo(map); else zoneLayer.remove();
+}
+function selectZone(i) {
+  if (zoneSel) { zoneSel.remove(); zoneSel = null; }
+  if (i < 0 || !map) return;
+  zoneSel = L.polygon(ZCELLS[i].map(zll), { pane: 'zones', color: '#fff', weight: 2.5, dashArray: '5 4', fill: false, interactive: false }).addTo(map);
+}
+async function nearestZoneToMe() {
+  const btn = $('#nearZone'); btn.disabled = true;
+  try {
+    const g = await getGPS();
+    if (settings.showZones === false) { settings.showZones = true; saveSettings(); $('#showZones').checked = true; }
+    const near = nearestZones(g.lat, g.lon, 4), first = near[0], z = ZONES[first.i];
+    const others = near.slice(1, 4).map(n => `${esc(ZONES[n.i].name)} <span class="muted">${fmtZMi(n.mi)} ${n.dir}</span>`).join(' · ');
+    let html = first.mi === 0
+      ? `<div class="zname">You're in ${esc(z.name)}</div>`
+      : `<div class="zname">Nearest zone: ${esc(z.name)}</div><div class="muted">${fmtZMi(first.mi)} ${first.dir} to its edge, straight-line. You're outside the zones on this map.</div>`;
+    if (z.stores.length) html += `<div class="muted" style="margin-top:4px">Stores: ${z.stores.map(esc).join(', ')}</div>`;
+    if (others) html += `<div style="margin-top:4px;font-size:13px">Next closest: ${others}</div>`;
+    html += `<div class="muted" style="margin-top:4px;font-size:12px">Zone borders are estimates. Near a border, check the Shipt app.</div>`;
+    $('#zoneOut').innerHTML = html;
+    drawMap();
+    if (youLayer) youLayer.remove();
+    youLayer = L.layerGroup([L.circleMarker([g.lat, g.lon], { radius: 7, color: '#fff', weight: 2, fillColor: '#5aa9ff', fillOpacity: 1 }).bindTooltip('You')]).addTo(map);
+    selectZone(first.i);
+    const b = L.latLngBounds([[g.lat, g.lon]]); ZCELLS[first.i].forEach(v => b.extend(zll(v)));
+    setTimeout(() => { map.invalidateSize(); map.fitBounds(b.pad(0.15), { maxZoom: 13 }); }, 60);
+  } catch (e) { toast(e.message); }
+  finally { btn.disabled = false; }
+}
+
 // ---------- planning ----------
 const setRouteStatus = t => { $('#routeStatus').textContent = t; };
 function getGPS() {
@@ -708,7 +880,7 @@ async function ensureStore() {
     const g = await geocode(st.address, null);
     if (!g) { $('#storeGeo').textContent = "⚠ Couldn't find that address. Try adding the city and state."; return null; }
     Object.assign(st, { lat: g.lat, lon: g.lon, label: g.label }); saveSettings();
-    $('#storeGeo').textContent = '✓ ' + g.label;
+    $('#storeGeo').textContent = '✓ ' + g.label + storeZoneNote();
   }
   return { lat: st.lat, lon: st.lon, label: 'Store', address: st.address };
 }
@@ -734,7 +906,10 @@ async function plan({ from = null, quiet = false } = {}) {
       const g = await geocode(s.address, near);
       if (!g) { s.geo = "⚠ Couldn't find this address. Check the spelling or add the city."; s.geoBad = true; bad++; continue; }
       const far = haversine(near, g) / 1609.344;
-      Object.assign(s, { lat: g.lat, lon: g.lon, geo: (far > 40 ? `⚠ ${Math.round(far)} mi away. Is this right? ` : '✓ ') + g.label, geoBad: false, geoWarn: far > 40 });
+      // a stop outside every mapped Shipt zone is usually a mis-located address (only checked when working inside the mapped area)
+      const offZone = far <= 40 && zoneAt(near.lat, near.lon) >= 0 && zoneAt(g.lat, g.lon) < 0;
+      const warn = far > 40 ? `⚠ ${Math.round(far)} mi away. Is this right? ` : offZone ? '⚠ Outside every Shipt zone. Is this right? ' : '✓ ';
+      Object.assign(s, { lat: g.lat, lon: g.lon, geo: warn + g.label, geoBad: false, geoWarn: far > 40 || offZone });
     }
     saveSession(); renderStops();
     const active = open.filter(s => s.lat != null);
@@ -745,23 +920,26 @@ async function plan({ from = null, quiet = false } = {}) {
     // returning to the store after re-planning from elsewhere: add the store as an extra (never-visited) node
     const wantRet = settings.returnStore && settings.store?.lat != null;
     const storePt = wantRet ? { lat: settings.store.lat, lon: settings.store.lon, label: 'Store', address: settings.store.address } : null;
-    const retNode = !wantRet ? 0 : (from ? pts.length : 0);
-    if (wantRet && from) pts.push(storePt);
+    // or finish toward a chosen Shipt zone: its center becomes the end point, so the drive there counts in the route's time
+    const endZ = !wantRet && settings.endZone ? ZONES.find(z => z.name === settings.endZone) : null;
+    const retPt = wantRet ? storePt : endZ ? { lat: endZ.lat, lon: endZ.lon, label: endZ.name, address: `${endZ.lat},${endZ.lon}`, zone: true } : null;
+    let retNode = 0;
+    if ((wantRet && from) || endZ) { pts.push(retPt); retNode = pts.length - 1; }
     const M = await getMatrix(pts);
     const leave = $('#leaveAt').value;
     const now = Date.now();
     let t0 = from ? now : (leave ? hhmmToMs(leave, now) : now);
     const wins = [{}].concat(active.map(s => ({ s: hhmmToMs(s.winStart, t0), e: hhmmToMs(s.winEnd, t0) })));
-    const ctx = { t0, service: (+settings.service || 0) * 60, early: settings.allowEarly, ret: wantRet, retNode, wins };
+    const ctx = { t0, service: (+settings.service || 0) * 60, early: settings.allowEarly, ret: !!retPt, retNode, wins };
     const best = solve(M, ctx, active.length);
     if (!best || !best.legs) { setRouteStatus('No drivable route found between these stops.'); return; }
     const prevIds = route ? route.ids.join(',') : null;
-    route = { ...best, ids: best.order.map(k => active[k - 1].id), start, retPt: storePt, traffic: M.traffic, src: M.src, prof: M.prof, at: now, geom: null };
+    route = { ...best, ids: best.order.map(k => active[k - 1].id), start, retPt, traffic: M.traffic, src: M.src, prof: M.prof, at: now, geom: null };
     origin = start;
     setRouteStatus('');
     renderRoute();
     const ordered = [start, ...route.ids.map(id => stops.find(s => s.id === id))];
-    if (ctx.ret) ordered.push(storePt);
+    if (ctx.ret) ordered.push(retPt);
     route.geom = await getGeometry(ordered, M.prof);
     drawMap();
     if (quiet && prevIds && prevIds !== route.ids.join(',')) toast('Traffic changed. The stop order was updated.');
@@ -781,6 +959,12 @@ function navLink(s) {
   if (settings.navApp === 'waze') return s.lat != null ? `https://waze.com/ul?ll=${s.lat},${s.lon}&navigate=yes` : `https://waze.com/ul?q=${a}&navigate=yes`;
   return `https://www.google.com/maps/dir/?api=1&destination=${a}&travelmode=driving`;
 }
+// which zone the last drop-off lands in (useful for picking up the next batch)
+function lastZoneNote() {
+  if (!route || !route.ids.length || route.retPt?.zone) return '';
+  const s = stops.find(x => x.id === route.ids[route.ids.length - 1]), z = zoneOf(s);
+  return z ? `<p class="muted" style="margin-top:8px">Last drop is in <b>${esc(z.name)}</b>${z.stores.length ? `. Stores there: ${z.stores.map(esc).join(', ')}` : ''}.</p>` : '';
+}
 function renderRoute() {
   const done = stops.filter(s => s.done);
   $('#doneBox').style.display = done.length ? '' : 'none';
@@ -789,7 +973,7 @@ function renderRoute() {
   const badge = $('#srcBadge');
   if (!route) {
     $('#summary').innerHTML = $('#itin').innerHTML = $('#fullNav').innerHTML = '';
-    $('#map').style.display = 'none';
+    drawMap();
     badge.textContent = hasToken() ? 'Live traffic' : 'Typical speeds'; badge.className = hasToken() ? 'live' : '';
     return;
   }
@@ -799,7 +983,8 @@ function renderRoute() {
   $('#summary').innerHTML = `<div class="summary">
     <div><b>${fmtDur(route.drive)}</b><span>Driving</span></div>
     <div><b>${fmtMi(route.dist)}</b><span>Distance</span></div>
-    <div><b>${fmtTime(route.end)}</b><span>${route.back ? 'Back at store' : 'Last drop done'}</span></div></div>
+    <div><b>${fmtTime(route.end)}</b><span>${route.back ? (route.retPt.zone ? 'Reach ' + esc(route.retPt.label) : 'Back at store') : 'Last drop done'}</span></div></div>
+    ${lastZoneNote()}
     ${lateN ? `<p class="chip bad" style="margin-top:10px">⚠ ${lateN} stop${lateN > 1 ? 's' : ''} can't make the window, even in the best order</p>` : ''}
     ${!route.traffic ? `<p class="muted" style="margin-top:8px">${hasToken() ? 'Too many stops for live traffic (max 9). ' : ''}Times use typical speeds with no traffic, so real drives usually run a bit longer.</p>` : ''}`;
   let html = `<div class="leg"><div class="pin s">S</div><div><div class="addr">${esc(route.start.label === 'Store' ? 'Store' : route.start.label)}</div><div class="meta">Leave ${fmtTime(route.legs.length ? route.legs[0].arrive - route.legs[0].dur * 1000 - route.legs[0].wait : route.at)}${route.start.address ? ' · ' + esc(route.start.address) : ''}</div></div></div>`;
@@ -815,13 +1000,13 @@ function renderRoute() {
     const win = s.winEnd ? (s.winStart ? `${fmtHHMM(s.winStart)}–${fmtHHMM(s.winEnd)}` : `by ${fmtHHMM(s.winEnd)}`) : 'no window';
     html += `<div class="leg"><div class="pin">${i + 1}</div><div>
       <div class="addr">${esc(s.address)}</div>
-      <div class="meta">${s.customer ? '<b>' + esc(s.customer) + '</b> · ' : ''}${fmtDur(l.dur)} · ${fmtMi(l.dist)} from previous${s.note ? ' · ' + esc(s.note) : ''}</div>
+      <div class="meta">${s.customer ? '<b>' + esc(s.customer) + '</b> · ' : ''}${fmtDur(l.dur)} · ${fmtMi(l.dist)} from previous${zoneOf(s) ? ` · <span class="zchip">${esc(zoneOf(s).name)}</span>` : ''}${s.note ? ' · ' + esc(s.note) : ''}</div>
       ${repeatBadge(s)}
       <div class="eta">Arrive <b>${fmtTime(l.arrive)}</b> <span class="muted">(${win})</span> ${chip}</div>
       <div class="acts"><a class="btn sm" href="${navLink(s)}" target="_blank" rel="noopener">➜ Navigate</a><button class="sm" data-done="${s.id}">✓ Delivered</button></div>
     </div></div>`;
   });
-  if (route.back) html += `<div class="leg"><div class="pin s">S</div><div><div class="addr">Back to store</div><div class="meta">${fmtDur(route.back.dur)} · ${fmtMi(route.back.dist)} · arrive ${fmtTime(route.back.arrive)}</div></div></div>`;
+  if (route.back) html += `<div class="leg"><div class="pin s">${route.retPt.zone ? 'Z' : 'S'}</div><div><div class="addr">${route.retPt.zone ? 'Head to ' + esc(route.retPt.label) + ' zone' : 'Back to store'}</div><div class="meta">${fmtDur(route.back.dur)} · ${fmtMi(route.back.dist)} · arrive ${fmtTime(route.back.arrive)}</div></div></div>`;
   $('#itin').innerHTML = html;
   // full route deep link (Google Maps supports multi-stop; ~9 waypoints max)
   const seq = route.ids.map(id => stops.find(s => s.id === id)).filter(Boolean);
@@ -834,14 +1019,29 @@ function renderRoute() {
   drawMap();
 }
 function numIcon(txt, cls) { return L.divIcon({ className: '', html: `<div class="num-icon ${cls || ''}">${txt}</div>`, iconSize: [26, 26], iconAnchor: [13, 13] }); }
-function drawMap() {
-  if (!route) return;
+function ensureMap() {
   const el = $('#map'); el.style.display = 'block';
   if (!map) {
     map = L.map(el, { zoomControl: true, attributionControl: true });
     L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}', { maxZoom: 16, attribution: 'Esri, HERE, Garmin, © OpenStreetMap contributors' }).addTo(map);
     L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}', { maxZoom: 16 }).addTo(map);
   }
+  addZones();
+}
+function drawMap() {
+  if (!route) {
+    // no route yet: show the zone map on its own (around the store when it's set)
+    if (mapLayer) { mapLayer.remove(); mapLayer = null; }
+    if (settings.showZones === false && !youLayer) { $('#map').style.display = 'none'; return; }
+    const fresh = !map; ensureMap();
+    if (fresh) setTimeout(() => {
+      map.invalidateSize();
+      if (settings.store?.lat != null) map.setView([settings.store.lat, settings.store.lon], 11);
+      else map.fitBounds([[30.15, -97.9], [30.5, -97.62]]);
+    }, 50);
+    return;
+  }
+  ensureMap();
   if (mapLayer) mapLayer.remove();
   mapLayer = L.layerGroup().addTo(map);
   const pts = [[route.start.lat, route.start.lon]];
@@ -853,6 +1053,7 @@ function drawMap() {
     const l = route.legs[i];
     L.marker([s.lat, s.lon], { icon: numIcon(i + 1, l && l.lateBy > 30000 ? 'late' : '') }).bindPopup(`<b>${i + 1}.</b> ${esc(s.address)}<br>Arrive ${fmtTime(l.arrive)}`).addTo(mapLayer);
   });
+  if (route.back && route.retPt?.zone) { pts.push([route.retPt.lat, route.retPt.lon]); L.marker([route.retPt.lat, route.retPt.lon], { icon: numIcon('Z', 's') }).bindPopup(`Finish near ${esc(route.retPt.label)}`).addTo(mapLayer); }
   if (!route.geom && pts.length > 1) L.polyline(pts, { color: '#e5484d', weight: 3, dashArray: '6 6' }).addTo(mapLayer);
   setTimeout(() => { map.invalidateSize(); map.fitBounds(L.latLngBounds(pts).pad(0.15), { maxZoom: 15 }); }, 50);
 }
@@ -905,7 +1106,7 @@ $('#gpsStart').onclick = async () => {
 };
 const storeIn = $('#storeAddr');
 storeIn.value = settings.store?.address || '';
-if (settings.store?.label) $('#storeGeo').textContent = '✓ ' + settings.store.label;
+if (settings.store?.label) $('#storeGeo').textContent = '✓ ' + settings.store.label + storeZoneNote();
 storeIn.addEventListener('change', () => {
   const v = storeIn.value.trim();
   settings.store = v ? { address: v, lat: null, lon: null } : null; saveSettings();
@@ -919,6 +1120,23 @@ $('#allowEarly').checked = settings.allowEarly;
 $('#allowEarly').onchange = e => { settings.allowEarly = e.target.checked; saveSettings(); };
 $('#returnStore').checked = settings.returnStore;
 $('#returnStore').onchange = e => { settings.returnStore = e.target.checked; saveSettings(); };
+$('#showZones').checked = settings.showZones !== false;
+$('#showZones').onchange = e => {
+  settings.showZones = e.target.checked; saveSettings();
+  if (map) addZones();
+  if (!e.target.checked) selectZone(-1);
+  drawMap();
+};
+$('#nearZone').onclick = nearestZoneToMe;
+{
+  const sel = $('#endZone');
+  ZONES.map(z => z.name).sort().forEach(n => sel.add(new Option(n, n)));
+  sel.value = ZONES.some(z => z.name === settings.endZone) ? settings.endZone : '';
+  const sync = () => { sel.disabled = settings.returnStore; sel.title = settings.returnStore ? 'Off while "Return to store" is on' : ''; };
+  sync();
+  sel.onchange = () => { settings.endZone = sel.value; saveSettings(); };
+  $('#returnStore').addEventListener('change', sync);
+}
 $('#navApp').value = settings.navApp;
 $('#navApp').onchange = e => { settings.navApp = e.target.value; saveSettings(); if (route) renderRoute(); };
 $('#token').value = settings.token;
