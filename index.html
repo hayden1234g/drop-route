@@ -58,7 +58,16 @@ nav.tabs { display: flex; gap: 4px; margin-left: 8px; }
 nav.tabs button { padding: 5px 11px; font-size: 13px; border-radius: 99px; background: none; }
 nav.tabs button.on { background: var(--card2); border-color: #3b4250; }
 nav.tabs .dot { background: var(--accent); color: #fff; border-radius: 99px; font-size: 11px; padding: 0 6px; }
-body[data-view=route] [data-view=tips], body[data-view=tips] [data-view=route] { display: none; }
+body:not([data-view=route]) [data-view=route], body:not([data-view=tips]) [data-view=tips], body:not([data-view=texts]) [data-view=texts] { display: none; }
+.txt { background: var(--card2); border: 1px solid var(--line); border-radius: 11px; padding: 10px; margin-top: 8px; }
+.txt .tl { display: flex; gap: 8px; align-items: center; } .txt .tl b { font-weight: 600; flex: 1; min-width: 0; }
+.txt .body { margin-top: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.txt .body i { color: var(--warn); font-style: normal; }
+.txt .acts { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+.txt .ed { margin-top: 8px; display: grid; gap: 6px; }
+.txgrid { display: grid; grid-template-columns: 1.3fr 1fr 1fr; gap: 8px; }
+.txgrid label { font-size: 11px; color: var(--dim); display: block; margin-bottom: 2px; }
+@media (max-width: 520px) { .txgrid { grid-template-columns: 1fr 1fr; } .txgrid .w { grid-column: 1 / -1; } }
 .tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
 .tiles div { background: var(--card2); border-radius: 10px; padding: 8px 10px; }
 .tiles b { display: block; font-size: 18px; } .tiles span { font-size: 11px; color: var(--dim); text-transform: uppercase; letter-spacing: .5px; }
@@ -139,7 +148,7 @@ details summary { cursor: pointer; color: var(--dim); font-size: 13px; }
 <body data-view="route">
 <header>
   <h1>Drop<span>Route</span></h1>
-  <nav class="tabs"><button data-v="route" class="on">Route</button><button data-v="tips">Tips <span class="dot" id="tipDot" hidden></span></button></nav>
+  <nav class="tabs"><button data-v="route" class="on">Route</button><button data-v="tips">Tips <span class="dot" id="tipDot" hidden></span></button><button data-v="texts">Texts</button></nav>
   <div id="srcBadge">Typical speeds</div>
 </header>
 <main>
@@ -278,6 +287,19 @@ details summary { cursor: pointer; color: var(--dim); font-size: 13px; }
   <div id="piSetup"></div>
 </section>
 
+<section data-view="texts">
+  <h2>Stock texts</h2>
+  <div class="txgrid">
+    <div class="w"><label>Customer</label><input type="text" id="txName" placeholder="First name" autocomplete="off"></div>
+    <div><label>Store</label><input type="text" id="txStore" placeholder="Target" autocomplete="off"></div>
+    <div><label>Your name</label><input type="text" id="txMe" placeholder="Your first name" autocomplete="off"></div>
+  </div>
+  <div class="chips" id="txWho"></div>
+  <div id="txList"></div>
+  <div class="row" style="margin-top:10px"><button id="txAdd" class="sm">＋ New text</button><button id="txReset" class="sm" style="margin-left:auto">Restore defaults</button></div>
+  <p class="muted">Write <b>{name}</b>, <b>{store}</b> and <b>{me}</b> in a text and they fill in from above. Nothing is ever sent for you: <b>Copy</b> puts the text on your clipboard to paste in the Shipt app, and <b>Text</b> opens your messaging app with it filled in.</p>
+</section>
+
 <section data-view="route">
   <details>
     <summary>Settings: live traffic</summary>
@@ -298,7 +320,7 @@ const LS = {
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
 };
 const DEFAULT_TAGS = ['Left a note', 'Replaced item', 'Out of stock / refund', 'Tip was a %', 'Always does 20%', 'Raised tip after', 'Lowered tip after', 'Late', 'Heavy order', 'Bad weather'];
-const settings = Object.assign({ token: '', store: null, service: 4, allowEarly: true, returnStore: false, navApp: 'google', sheetUrl: '', sheetKey: '', apiUrl: '', apiToken: '', showZones: true, endZone: '', tags: DEFAULT_TAGS.slice() }, LS.get('dr.settings', {}));
+const settings = Object.assign({ token: '', store: null, service: 4, allowEarly: true, returnStore: false, navApp: 'google', sheetUrl: '', sheetKey: '', apiUrl: '', apiToken: '', showZones: true, endZone: '', tags: DEFAULT_TAGS.slice(), texts: null, txStore: 'Target', txMe: '' }, LS.get('dr.settings', {}));
 let sess = LS.get('dr.session', null);
 if (!sess || Date.now() - (sess.savedAt || 0) > 14 * 3600e3) sess = { stops: [], nextId: 1 };
 let stops = sess.stops;
@@ -1003,7 +1025,7 @@ function renderRoute() {
       <div class="meta">${s.customer ? '<b>' + esc(s.customer) + '</b> · ' : ''}${fmtDur(l.dur)} · ${fmtMi(l.dist)} from previous${zoneOf(s) ? ` · <span class="zchip">${esc(zoneOf(s).name)}</span>` : ''}${s.note ? ' · ' + esc(s.note) : ''}</div>
       ${repeatBadge(s)}
       <div class="eta">Arrive <b>${fmtTime(l.arrive)}</b> <span class="muted">(${win})</span> ${chip}</div>
-      <div class="acts"><a class="btn sm" href="${navLink(s)}" target="_blank" rel="noopener">➜ Navigate</a><button class="sm" data-done="${s.id}">✓ Delivered</button></div>
+      <div class="acts"><a class="btn sm" href="${navLink(s)}" target="_blank" rel="noopener">➜ Navigate</a><button class="sm" data-done="${s.id}">✓ Delivered</button><button class="sm" data-text="${s.id}">💬 Text</button></div>
     </div></div>`;
   });
   if (route.back) html += `<div class="leg"><div class="pin s">${route.retPt.zone ? 'Z' : 'S'}</div><div><div class="addr">${route.retPt.zone ? 'Head to ' + esc(route.retPt.label) + ' zone' : 'Back to store'}</div><div class="meta">${fmtDur(route.back.dur)} · ${fmtMi(route.back.dist)} · arrive ${fmtTime(route.back.arrive)}</div></div></div>`;
@@ -1058,6 +1080,7 @@ function drawMap() {
   setTimeout(() => { map.invalidateSize(); map.fitBounds(L.latLngBounds(pts).pad(0.15), { maxZoom: 15 }); }, 50);
 }
 $('#itin').addEventListener('click', e => {
+  const tb = e.target.closest('[data-text]'); if (tb) { const s = stops.find(x => String(x.id) === tb.dataset.text); textFor(s?.customer); return; }
   const b = e.target.closest('[data-done]'); if (!b) return;
   const s = stops.find(x => x.id == b.dataset.done); if (!s) return;
   s.done = true; s.doneAt = Date.now(); logDelivery(s); saveSession(); renderStops();
@@ -1154,10 +1177,66 @@ function updateTipBadge() {
   const miss = log.filter(e => !hasTip(e)).length, d = $('#tipDot');
   d.hidden = !miss; d.textContent = miss;
 }
+// ---------- stock texts: fill-in templates to copy or open in the messaging app (never sent automatically) ----------
+const DEFAULT_TEXTS = [
+  { label: 'Starting to shop', body: "Hi {name}! I'm {me}, your shopper with Shipt, and I'm about to begin shopping for your {store} order. If you want to add or change anything in your order please let me know!" },
+  { label: 'Item out of stock', body: "Hi {name}, the store is out of one of your items. Would you like a replacement, or should I leave it off?" },
+  { label: 'On my way', body: "Hi {name}! All done shopping, and I'm on my way with your {store} order now." },
+  { label: 'Delivered', body: "Hi {name}, your order has been delivered. Thanks so much, and have a great day!" },
+];
+const newTxId = () => 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+if (!Array.isArray(settings.texts)) { settings.texts = DEFAULT_TEXTS.map(t => ({ id: newTxId(), ...t })); saveSettings(); }
+let txName = '', txEditing = null;
+const firstName = n => { const f = String(n || '').trim().split(/\s+/)[0] || ''; return f ? f[0].toUpperCase() + f.slice(1) : ''; };
+function fillText(body, html) {
+  const vals = { name: txName || 'there', store: settings.txStore || 'Target', me: settings.txMe };
+  return String(body).split(/(\{(?:name|store|me)\})/).map(part => {
+    const m = part.match(/^\{(name|store|me)\}$/);
+    if (!m) return html ? esc(part) : part;
+    const v = vals[m[1]];
+    if (v) return html ? esc(v) : v;
+    return html ? '<i>[your name]</i>' : '[your name]';
+  }).join('');
+}
+function renderTexts() {
+  const put = (id, v) => { if (document.activeElement !== $(id)) $(id).value = v; };
+  put('#txName', txName); put('#txStore', settings.txStore || ''); put('#txMe', settings.txMe || '');
+  const names = [...new Set(stops.filter(s => !s.done).map(s => firstName(s.customer)).filter(Boolean))];
+  $('#txWho').innerHTML = names.map(n => `<button class="chip-t${n === txName ? ' on' : ''}" data-who="${esc(n)}">${esc(n)}</button>`).join('');
+  $('#txList').innerHTML = settings.texts.map(t => `
+    <div class="txt" data-tx="${esc(t.id)}">
+      <div class="tl"><b>${esc(t.label || 'Text')}</b><button class="x" data-txdel title="Delete">×</button></div>
+      ${txEditing === t.id ? `<div class="ed"><input type="text" data-txk="label" value="${esc(t.label)}" placeholder="Label"><textarea data-txk="body" placeholder="Hi {name}…">${esc(t.body)}</textarea><button class="sm" data-txdone>Done</button></div>`
+        : `<div class="body">${fillText(t.body, true)}</div>
+      <div class="acts"><button class="sm primary" data-txcopy>Copy</button><a class="btn sm" href="sms:?body=${encodeURIComponent(fillText(t.body))}">💬 Text</a><button class="sm" data-txedit>Edit</button></div>`}
+    </div>`).join('') || '<p class="muted">No texts yet. Tap ＋ New text.</p>';
+}
+function textFor(customer) { txName = firstName(customer); setView('texts'); }
+$('#txName').oninput = e => { txName = e.target.value.trim(); renderTexts(); };
+$('#txStore').onchange = e => { settings.txStore = e.target.value.trim(); saveSettings(); renderTexts(); };
+$('#txMe').onchange = e => { settings.txMe = e.target.value.trim(); saveSettings(); renderTexts(); };
+$('#txWho').onclick = e => { const b = e.target.closest('[data-who]'); if (!b) return; txName = b.dataset.who === txName ? '' : b.dataset.who; renderTexts(); };
+$('#txList').addEventListener('click', e => {
+  const card = e.target.closest('[data-tx]'); if (!card) return;
+  const t = settings.texts.find(x => x.id === card.dataset.tx); if (!t) return;
+  if (e.target.closest('[data-txcopy]')) copyText(fillText(t.body), 'Copied. Paste it in the Shipt chat.');
+  else if (e.target.closest('[data-txedit]')) { txEditing = t.id; renderTexts(); }
+  else if (e.target.closest('[data-txdone]')) { txEditing = null; renderTexts(); }
+  else if (e.target.closest('[data-txdel]')) { if (!confirm(`Delete "${t.label || 'this text'}"?`)) return; settings.texts = settings.texts.filter(x => x !== t); saveSettings(); renderTexts(); }
+});
+$('#txList').addEventListener('input', e => {
+  const k = e.target.dataset.txk; if (!k) return;
+  const t = settings.texts.find(x => x.id === e.target.closest('[data-tx]').dataset.tx); if (!t) return;
+  t[k] = e.target.value; saveSettings();
+});
+$('#txAdd').onclick = () => { const t = { id: newTxId(), label: 'New text', body: 'Hi {name}, ' }; settings.texts.push(t); txEditing = t.id; saveSettings(); renderTexts(); };
+$('#txReset').onclick = () => { if (!confirm('Put back the starter texts? Your own texts stay.')) return; const have = new Set(settings.texts.map(t => t.label)); settings.texts.push(...DEFAULT_TEXTS.filter(t => !have.has(t.label)).map(t => ({ id: newTxId(), ...t }))); saveSettings(); renderTexts(); };
+
 function setView(v) {
   document.body.dataset.view = v;
   document.querySelectorAll('nav.tabs button').forEach(b => b.classList.toggle('on', b.dataset.v === v));
   if (v === 'tips') { renderLog(); renderTipStats(); renderTrips(); renderPi(); renderPiStatus(); loadStats(); }
+  else if (v === 'texts') renderTexts();
   else if (map) setTimeout(() => map.invalidateSize(), 50);
   window.scrollTo(0, 0);
 }
