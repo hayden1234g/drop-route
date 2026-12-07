@@ -1,7 +1,7 @@
 // Makes the site installable as an app and lets it open on a bad connection.
 // Only this site's own files are cached; live data always comes from the network.
 // Newest version first; if the network hasn't answered in 2.5 s (or is down), the saved copy opens instead.
-const CACHE = "drop-route-v1";
+const CACHE = "drop-route-v2";
 const SHELL = ["./", "index.html", "icon.png", "manifest.webmanifest"];
 const WAIT_MS = 2500;
 
