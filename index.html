@@ -1319,6 +1319,8 @@ $('#addPast').onclick = () => {
   const first = $('#logList .logrow'); if (first) { first.querySelector('details').open = true; first.querySelector('[data-k=customer]').focus(); }
 };
 
+// One name per store: "Target (Arboretum)" and "Target Arboretum" are the same place.
+const storeKey = v => String(v || '').replace(/[()]/g, ' ').replace(/\s+/g, ' ').trim();
 function groupBy(keyFn) {
   const g = new Map();
   for (const e of log) {
@@ -1357,7 +1359,7 @@ function renderTipStats() {
     ${miss ? `<div style="grid-column:1/-1;color:var(--warn)"><b style="font-size:14px">${miss} order${miss > 1 ? 's' : ''} still need${miss > 1 ? '' : 's'} a tip entered</b></div>` : ''}`;
   const zips = groupBy(e => e.zip);
   $('#byZip').innerHTML = statTable(zips, 'ZIP', r => esc(r.key), 'Log some deliveries to see ZIP averages.');
-  $('#byStore').innerHTML = statTable(groupBy(e => e.store), 'Store', r => esc(r.key), 'No store recorded yet. Entries take the store address from the Route tab.');
+  $('#byStore').innerHTML = statTable(groupBy(e => storeKey(e.store)), 'Store', r => esc(r.key), 'No store recorded yet. Entries take the store address from the Route tab.');
   const cust = groupBy(e => normName(e.customer) && (e.zip || streetKey(e.address || '')) ? normName(e.customer) + '|' + (e.zip || streetKey(e.address || '')) : '').filter(r => r.n >= 2);
   $('#byCust').innerHTML = statTable(cust, 'Customer', r => `${esc(r.sample.customer)} <span class="muted">${esc(r.sample.zip || '')}</span>`, 'Customers you deliver to 2+ times show up here.');
   drawTipMap(zips);
@@ -1640,7 +1642,7 @@ $('#importFile').onchange = async e => {
   for (const r of rows) {
     const o = {}; head.forEach((h, i) => o[h] = r[i] ?? '');
     const num = v => v === '' || v == null ? null : +v;
-    const en = { id: o.id || 'L' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), ts: Date.now(), date: o.date || localDate(), customer: o.customer || '', address: o.address || '', zip: (o.zip || zipOf(o.address)).slice(0, 5), store: o.store || '', pay: num(o.pay), tip: num(o.tip), lat: num(o.lat), lon: num(o.lon),
+    const en = { id: o.id || 'L' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), ts: Date.now(), date: o.date || localDate(), customer: o.customer || '', address: o.address || '', zip: (o.zip || zipOf(o.address)).slice(0, 5), store: storeKey(o.store), pay: num(o.pay), tip: num(o.tip), lat: num(o.lat), lon: num(o.lon),
       tags: (o.tags || '').split(';').map(s => s.trim()).filter(Boolean), note: o.note || '', updated: +o.updated || Date.now(),
       batch_id: o.batch_id || null, delivered_at: num(o.delivered_at), items: num(o.items), missing_items: num(o.missing_items), dwelling: o.dwelling || '', floor: num(o.floor),
       responsive: o.responsive === '' || o.responsive == null ? null : /^(true|1|yes)$/i.test(o.responsive), tip_initial: num(o.tip_initial) };
@@ -1652,6 +1654,8 @@ $('#importFile').onchange = async e => {
   toast(`Imported: ${added} new, ${updated} updated.`);
 };
 
+// Tidy store names saved before storeKey existed, and send the fix to the Pi.
+{ let fixed = 0; for (const e of log) { const k = storeKey(e.store); if (e.store && k !== e.store) { e.store = k; e.updated = Date.now(); queueSync(e.id); fixed++; } } if (fixed) saveLog(); }
 renderStops();
 renderRoute();
 updateTipBadge();
