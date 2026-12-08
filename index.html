@@ -1533,8 +1533,13 @@ async function renderPi() {
     el.innerHTML = `<div class="edit2"><div class="w"><label>Server address</label><input type="text" id="piUrl" value="${esc(settings.apiUrl || DEFAULT_API)}" autocomplete="off"></div>
       <div class="w"><label>Token</label><input type="password" id="piTok" autocomplete="off"></div>
       <div class="w"><button class="sm primary" id="piConnect">Connect</button></div></div>
-      <p class="muted" style="margin-top:8px">Easiest: open the connect link Claude made for you on this phone. It fills these in.</p>`;
-    $('#piConnect').onclick = () => connectPi($('#piUrl').value.trim(), $('#piTok').value.trim());
+      <p class="muted" style="margin-top:8px">Easiest: open your saved connect link on this phone, or paste the whole link into Token. Tailscale has to be on.</p>`;
+    $('#piConnect').onclick = () => {
+      const raw = $('#piTok').value.trim(), link = readPiLink(raw);
+      if (link === false) { toast('That looks like a connect link, but it is damaged. Make it again or type the token itself.', 8000); return; }
+      toast('Connecting…');
+      if (link) connectPi(link.u, link.t); else connectPi($('#piUrl').value.trim(), raw.replace(/\s+/g, ''));
+    };
     return;
   }
   let s = stats?.settings || {}, sh = null;
@@ -1581,13 +1586,24 @@ async function copyText(t, msg) {
   try { await navigator.clipboard.writeText(t); toast(msg, 5000); }
   catch { prompt('Copy this:', t); }
 }
-// one-tap connect: #pi=<base64 {u, t}> (made by Claude, keep it private: it carries the token)
-(function () {
-  const m = location.hash.match(/#pi=([A-Za-z0-9+/=_-]+)/);
-  if (!m) return;
+// one-tap connect: #pi=<base64 {u, t}> (keep it private: it carries the token).
+// Runs on load and on hashchange (tapping the link while the app is already open only changes the hash).
+// Every outcome shows a message, so a bad link never fails silently.
+function readPiLink(text) {
+  const m = String(text || '').replace(/\s+/g, '').match(/#pi=([A-Za-z0-9+/=_%-]+)/);
+  if (!m) return null;
+  try { const o = JSON.parse(atob(decodeURIComponent(m[1]).replace(/-/g, '+').replace(/_/g, '/'))); return o.u && o.t ? { u: String(o.u).trim(), t: String(o.t).trim() } : false; }
+  catch { return false; }
+}
+function handlePiHash() {
+  if (!/#pi=/.test(location.hash)) return;
+  const o = readPiLink(location.hash);
   history.replaceState(null, '', location.pathname);
-  try { const o = JSON.parse(atob(m[1].replace(/-/g, '+').replace(/_/g, '/'))); if (o.u && o.t) setTimeout(() => { setView('tips'); connectPi(o.u, o.t); }, 300); } catch {}
-})();
+  if (!o) { toast('That connect link is damaged (often cut off or split when copied). Make it again, or type the token in Tips → Home server.', 9000); return; }
+  setTimeout(() => { setView('tips'); toast('Connecting to your home server…'); connectPi(o.u, o.t); }, 300);
+}
+handlePiHash();
+window.addEventListener('hashchange', handlePiHash);
 function drawTipMap(zips) {
   const pts = zips.filter(z => z.clat != null);
   const el = $('#tipMap');
