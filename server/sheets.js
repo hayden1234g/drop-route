@@ -1,3 +1,4 @@
+import { splitPays } from './db.js';
 // One-way mirror: the Pi is the source of truth, and after every change it pushes a full snapshot to a
 // Google Sheet through an Apps Script web app the owner deploys from that sheet (no Google login on the Pi).
 // The script owns the Tips, Trips, Promos and Settings tabs and rewrites them on each push. It creates a
@@ -23,8 +24,9 @@ export function snapshot(db, settings, promoProgress) {
   const orders = db.prepare('SELECT * FROM orders WHERE deleted = 0 ORDER BY date, delivered_at, rowid').all();
   const batches = db.prepare('SELECT * FROM batches WHERE deleted = 0 ORDER BY date, started_at').all();
   const promos = db.prepare('SELECT * FROM promos WHERE deleted = 0 ORDER BY start_date').all();
+  const pay = splitPays(orders); // paired orders show their share, not full pay and $0
   return {
-    tips: orders.map(o => [o.id, o.date, o.customer, o.address, o.zip, o.store, v(o.pay), v(o.tip), JSON.parse(o.tags || '[]').join('; '), o.note,
+    tips: orders.map(o => [o.id, o.date, o.customer, o.address, o.zip, o.store, v(pay.get(o.id)), v(o.tip), JSON.parse(o.tags || '[]').join('; '), o.note,
       v(o.lat), v(o.lon), o.updated, v(o.batch_id), localTime(o.delivered_at), v(o.items), v(o.missing_items), o.dwelling, v(o.floor),
       o.responsive == null ? '' : !!o.responsive, v(o.tip_initial)]),
     trips: batches.map(b => {
