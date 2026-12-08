@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Drop Route</title>
 <meta name="theme-color" content="#0f1115">
-<link rel="icon" type="image/png" sizes="512x512" href="icon.png">
-<link rel="apple-touch-icon" href="icon.png">
+<link rel="icon" type="image/png" sizes="512x512" href="icon-pin.png">
+<link rel="apple-touch-icon" href="icon-pin.png">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
@@ -1526,7 +1526,7 @@ function renderPiStatus() {
     (lastSync ? `✓ Synced ${fmtDay(localDate(lastSync))} ${fmtTime(lastSync)}` : 'Connected, not synced yet') +
     (waiting ? ` · ${waiting} change${waiting > 1 ? 's' : ''} waiting` : ' · all caught up');
 }
-const DEFAULT_API = 'https://pd.taile46841.ts.net/drop';
+const DEFAULT_API = 'https://homeassistant.taile46841.ts.net:4820';
 async function renderPi() {
   const el = $('#piSetup');
   if (!connected()) {
@@ -1653,6 +1653,10 @@ $('#importFile').onchange = async e => {
   saveLog(); updateTipBadge(); renderLog(); renderTipStats();
   toast(`Imported: ${added} new, ${updated} updated.`);
 };
+
+// Ask the browser to keep this site's saved data (orders, server address, token) instead of clearing it to free space.
+// Chrome grants it on its own for an app installed on the home screen; elsewhere it may say no, and nothing else changes.
+try { navigator.storage?.persisted?.().then(p => { if (!p) navigator.storage.persist?.(); }).catch(() => {}); } catch {}
 
 // Tidy store names saved before storeKey existed, and send the fix to the Pi.
 { let fixed = 0; for (const e of log) { const k = storeKey(e.store); if (e.store && k !== e.store) { e.store = k; e.updated = Date.now(); queueSync(e.id); fixed++; } } if (fixed) saveLog(); }
