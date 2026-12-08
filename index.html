@@ -1568,8 +1568,11 @@ async function renderPi() {
 }
 async function connectPi(u, t) {
   if (!/^https:\/\//.test(u) || !t) { toast('Need an https:// server address and a token.'); return; }
+  // Try the new address and token, but keep the saved ones if it fails (e.g. Tailscale off): a failed
+  // attempt used to blank the token, and the next saveSettings() stored the blank.
+  const prev = { apiUrl: settings.apiUrl, apiToken: settings.apiToken };
   settings.apiUrl = u; settings.apiToken = t;
-  try { await api('/settings'); } catch (e) { settings.apiToken = ''; toast('Could not connect: ' + (e.message === 'Failed to fetch' ? 'server unreachable' : e.message), 6000); return; }
+  try { await api('/settings'); } catch (e) { Object.assign(settings, prev); toast('Could not connect: ' + (e.message === 'Failed to fetch' ? 'server unreachable' : e.message), 6000); return; }
   saveSettings(); cursor = 0; LS.set('dr.cursor', 0);
   log.forEach(e => { if (!syncQ.up.includes(e.id)) syncQ.up.push(e.id); }); trips.forEach(x => { if (!syncQ.trips.includes(x.id)) syncQ.trips.push(x.id); }); saveQ();
   toast('Connected to your home server.'); await runSync(); renderPi(); renderLog(); renderTipStats();
