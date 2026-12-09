@@ -135,3 +135,26 @@ export function putSettings(db, obj) {
   for (const [k, v] of Object.entries(obj)) if (SETTING_KEYS.includes(k)) st.run(k, JSON.stringify(v));
   return getSettings(db);
 }
+
+// Paired orders: Shipt sometimes puts a trip's whole pay on one order and $0 on the other(s).
+// For per-order stats, spread it evenly over the trip's orders, to the cent (leftover cents go
+// to the earliest drop-offs). Only when exactly one order in the trip has pay and every other
+// one is an explicit 0; a blank pay means "not entered yet" and is left alone.
+// Returns Map(order id -> pay to use for stats). Trip and day totals are unchanged.
+export function splitPays(orders) {
+  const out = new Map(), trips = new Map();
+  for (const o of orders) {
+    out.set(o.id, o.pay ?? null);
+    if (o.batch_id) { if (!trips.has(o.batch_id)) trips.set(o.batch_id, []); trips.get(o.batch_id).push(o); }
+  }
+  for (const list of trips.values()) {
+    if (list.length < 2) continue;
+    const paid = list.filter(o => o.pay != null && o.pay !== '' && +o.pay > 0);
+    const zero = list.filter(o => o.pay != null && o.pay !== '' && +o.pay === 0);
+    if (paid.length !== 1 || zero.length !== list.length - 1) continue;
+    const cents = Math.round(+paid[0].pay * 100), n = list.length, base = Math.floor(cents / n);
+    list.slice().sort((a, b) => (a.delivered_at ?? 0) - (b.delivered_at ?? 0))
+      .forEach((o, i) => out.set(o.id, (base + (i < cents - base * n ? 1 : 0)) / 100));
+  }
+  return out;
+}

@@ -1245,6 +1245,7 @@ document.querySelectorAll('nav.tabs button').forEach(b => b.onclick = () => setV
 function fmtDay(iso) { if (!iso) return ''; const [y, m, d] = iso.split('-').map(Number); return new Date(y, m - 1, d).toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' }); }
 function renderLog() {
   const only = $('#onlyMissing').checked;
+  const split = splitPays(log);
   const rows = log.slice().sort((a, b) => (b.date || '').localeCompare(a.date || '') || b.ts - a.ts).filter(e => !only || !hasTip(e));
   $('#logList').innerHTML = rows.slice(0, logLimit).map(e => `
     <div class="logrow ${hasTip(e) ? '' : 'missing'}" data-id="${e.id}">
@@ -1253,7 +1254,7 @@ function renderLog() {
       <div class="money">
         <label>Pay $<input type="number" inputmode="decimal" step="0.01" min="0" data-k="pay" value="${e.pay ?? ''}"></label>
         <label>Tip $<input type="number" inputmode="decimal" step="0.01" min="0" data-k="tip" value="${e.tip ?? ''}"></label>
-      </div>
+      </div>${e.pay != null && e.pay !== '' && split.get(e.id) !== +e.pay ? `<div class="muted" style="font-size:12px;margin-top:4px">Paired order: counted as ${money(split.get(e.id))} pay in stats (trip pay split evenly)</div>` : ''}
       <div class="money">
         <label>Items<input type="number" inputmode="numeric" step="1" min="0" data-k="items" value="${e.items ?? ''}"></label>
         <label>Missing<input type="number" inputmode="numeric" step="1" min="0" data-k="missing_items" value="${e.missing_items ?? ''}"></label>
@@ -1321,14 +1322,35 @@ $('#addPast').onclick = () => {
 
 // One name per store: "Target (Arboretum)" and "Target Arboretum" are the same place.
 const storeKey = v => String(v || '').replace(/[()]/g, ' ').replace(/\s+/g, ' ').trim();
+// Paired orders: a trip's whole pay on one order and $0 on the other(s) is spread evenly over the
+// trip's orders for per-order stats, to the cent (leftover cents to the earliest drop-offs). Only when
+// exactly one order has pay and the rest are an explicit 0; blank pay means not entered yet. The pay
+// you typed is kept as is. Same rule as splitPays() in server/db.js.
+function splitPays(list) {
+  const out = new Map(), trips = new Map();
+  const has = v => v != null && v !== '';
+  for (const e of list) {
+    out.set(e.id, has(e.pay) ? +e.pay : null);
+    if (e.batch_id) { if (!trips.has(e.batch_id)) trips.set(e.batch_id, []); trips.get(e.batch_id).push(e); }
+  }
+  for (const t of trips.values()) {
+    if (t.length < 2) continue;
+    const paid = t.filter(e => has(e.pay) && +e.pay > 0), zero = t.filter(e => has(e.pay) && +e.pay === 0);
+    if (paid.length !== 1 || zero.length !== t.length - 1) continue;
+    const cents = Math.round(+paid[0].pay * 100), n = t.length, base = Math.floor(cents / n);
+    t.slice().sort((a, b) => (a.delivered_at ?? a.ts ?? 0) - (b.delivered_at ?? b.ts ?? 0))
+      .forEach((e, i) => out.set(e.id, (base + (i < cents - base * n ? 1 : 0)) / 100));
+  }
+  return out;
+}
 function groupBy(keyFn) {
-  const g = new Map();
+  const g = new Map(), pay = splitPays(log);
   for (const e of log) {
     const k = keyFn(e); if (!k) continue;
     if (!g.has(k)) g.set(k, { key: k, n: 0, nt: 0, tip: 0, tot: 0, ntot: 0, lat: 0, lon: 0, nll: 0, sample: e });
     const r = g.get(k); r.n++;
     if (hasTip(e)) { r.nt++; r.tip += +e.tip; }
-    if (hasTip(e) && e.pay != null && e.pay !== '') { r.ntot++; r.tot += +e.pay + +e.tip; }
+    if (hasTip(e) && pay.get(e.id) != null) { r.ntot++; r.tot += pay.get(e.id) + +e.tip; }
     if (e.lat != null) { r.lat += e.lat; r.lon += e.lon; r.nll++; }
   }
   return [...g.values()].map(r => ({ ...r, avg: r.nt ? r.tip / r.nt : null, avgTot: r.ntot ? r.tot / r.ntot : null, clat: r.nll ? r.lat / r.nll : null, clon: r.nll ? r.lon / r.nll : null }))
@@ -1350,12 +1372,12 @@ function statTable(rows, label, keyHtml, emptyMsg) {
     `</table><p class="muted" style="margin-top:6px">Grey rows have fewer than ${MIN_N} tipped orders, too few to trust yet.</p>`;
 }
 function renderTipStats() {
-  const tipped = log.filter(hasTip), withPay = tipped.filter(e => e.pay != null && e.pay !== '');
+  const pay = splitPays(log), tipped = log.filter(hasTip), withPay = tipped.filter(e => pay.get(e.id) != null);
   const miss = log.length - tipped.length;
   $('#tipTiles').innerHTML = `
     <div><b>${log.length}</b><span>Orders logged</span></div>
     <div><b>${tipped.length ? money(tipped.reduce((a, e) => a + +e.tip, 0) / tipped.length) : '—'}</b><span>Avg tip</span></div>
-    <div><b>${withPay.length ? money(withPay.reduce((a, e) => a + +e.pay + +e.tip, 0) / withPay.length) : '—'}</b><span>Avg order total</span></div>
+    <div><b>${withPay.length ? money(withPay.reduce((a, e) => a + pay.get(e.id) + +e.tip, 0) / withPay.length) : '—'}</b><span>Avg order total</span></div>
     ${miss ? `<div style="grid-column:1/-1;color:var(--warn)"><b style="font-size:14px">${miss} order${miss > 1 ? 's' : ''} still need${miss > 1 ? '' : 's'} a tip entered</b></div>` : ''}`;
   const zips = groupBy(e => e.zip);
   $('#byZip').innerHTML = statTable(zips, 'ZIP', r => esc(r.key), 'Log some deliveries to see ZIP averages.');
